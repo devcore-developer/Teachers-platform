@@ -89,6 +89,14 @@ export async function loginAction(
   recordLoginSuccess(parsed.data.email, ip);
   await createSessionCookie(result.userId, result.tokenVersion);
 
+  if (result.pendingActivation) {
+    // Pending self-registered teacher: the session is issued but grants
+    // ZERO data access (getCurrentUser() stays active-only and every
+    // server surface fails closed on it). ?next is deliberately ignored
+    // — there is no destination a pending account may open.
+    redirect("/pending-activation");
+  }
+
   const next = sanitizeNextPath(String(formData.get("next") ?? ""));
   redirect(next);
 }
@@ -128,11 +136,23 @@ export async function registerAction(
     };
   }
 
-  // Both "created" and "duplicate_suppressed" lead to the SAME generic
-  // pending screen — no account-existence disclosure. The teacher is
-  // NEVER signed in here and NEVER redirected to the login gate: the
-  // account is pending activation until the IT coordinator assigns a
-  // supervisor, and the dedicated screen says exactly that.
+  // Both outcomes land on the SAME generic pending screen — no
+  // account-existence disclosure.
+  //
+  // "created": establish the PENDING session for the account THIS form
+  // just created (identity comes from the service's own insert, never
+  // from client input). The session resolves as pending everywhere —
+  // the dedicated Teacher interface renders around the pending screen
+  // (teacher sidebar visible) and every data surface fails closed.
+  if (result.status === "created" && result.userId) {
+    await createSessionCookie(result.userId, result.tokenVersion ?? 0);
+    redirect("/pending-activation");
+  }
+
+  // "duplicate_suppressed": NEVER sign in — an existing account cannot
+  // be entered through the public registration form (that would be an
+  // account takeover). Anonymous visitor -> the standalone pending
+  // screen echoes only the typed address.
   const email = String(formData.get("email") ?? "").trim();
   redirect(`/pending-activation?email=${encodeURIComponent(email)}`);
 }

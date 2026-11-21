@@ -39,14 +39,24 @@ import { resolveRegistrationToken } from "@/lib/registration-links/service";
 /* Server actions are thin wrappers; UI never enforces security.        */
 /*                                                                      */
 /* PENDING ACTIVATION POLICY: a teacher who self-registers through a
- * school link is created PRE-VERIFIED but INACTIVE — the account holds
- * no platform access until the IT coordinator assigns an educational
- * supervisor, which is the act that activates the account (see
- * assignItTeacher in src/lib/it/service.ts). The existing `isActive`
- * column is the activation status: getCurrentUser() returns null for
- * inactive users, so EVERY page, Server Action and API route that
- * resolves the session denies a pending teacher server-side — there is
- * no separate status field and no client-trusted gate. */
+ * school link is created PRE-VERIFIED but INACTIVE with the TEACHER
+ * role FORCED (the input cannot choose a role). The IT coordinator
+ * assigning an educational supervisor is the act that activates the
+ * account (see assignItTeacher in src/lib/it/service.ts) — activation
+ * never changes the role and never bumps tokenVersion, so the pending
+ * session issued below keeps working afterwards: no re-registration,
+ * no new account.
+ *
+ * What the pending session may do — NOTHING with data. The account
+ * signs in (registerAction auto-signs the just-created account;
+ * authenticateCredentials accepts pending credentials) and lands on
+ * /pending-activation, the ONLY surface a pending session can render:
+ * getCurrentUser() stays ACTIVE-ONLY, so every page, Server Action and
+ * API route that resolves its actor through it (all of them do) treats
+ * the pending account exactly like an anonymous one. requireUser()
+ * additionally redirects a pending session to /pending-activation on
+ * ANY page — including School Manager URLs typed manually. There is no
+ * separate status field and no client-trusted gate. */
 
 export type SafeAccount = Omit<
   Prisma.UserGetPayload<{ include: { school: { select: { id: true; nameAr: true } } } }>,
@@ -79,6 +89,15 @@ export type RegisterTeacherResult =
       /** "duplicate_suppressed" never reveals account existence. */
       status: "created" | "duplicate_suppressed";
       emailSent: boolean;
+      /**
+       * Present ONLY on "created": the id + tokenVersion of the account
+       * THIS FORM just created, so registerAction can establish the
+       * pending session immediately. Deliberately absent on the
+       * suppressed path — an existing account is never signed into
+       * from the public registration form (that would be a takeover).
+       */
+      userId?: string;
+      tokenVersion?: number;
     }
   | { ok: false; message: string; fieldErrors?: Record<string, string>; code?: string };
 
@@ -176,9 +195,17 @@ export async function registerTeacher(
 
   // No verification email is sent — the activation gate is the IT
   // coordinator's supervisor assignment, not the email inbox. The
-  // registerAction redirects to /pending-activation; the account gains
-  // access only when assignItTeacher sets isActive back to true.
-  return { ok: true, status: "created", emailSent: false };
+  // registerAction establishes the PENDING session for the account
+  // created HERE (never for an existing one) and redirects to
+  // /pending-activation; the account gains real access only when
+  // assignItTeacher sets isActive back to true.
+  return {
+    ok: true,
+    status: "created",
+    emailSent: false,
+    userId: user.id,
+    tokenVersion: user.tokenVersion,
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -232,7 +259,18 @@ export type AuthFailureCode =
   | "PENDING_ACTIVATION";
 
 export type AuthenticateResult =
-  | { ok: true; userId: string; tokenVersion: number }
+  | {
+      ok: true;
+      userId: string;
+      tokenVersion: number;
+      /**
+       * True when the credentials belong to a self-registered teacher
+       * awaiting activation: the session is issued but grants ZERO data
+       * access (getCurrentUser() stays active-only) and loginAction
+       * redirects to /pending-activation instead of ?next.
+       */
+      pendingActivation: boolean;
+    }
   | { ok: false; code: AuthFailureCode; message: string };
 
 export async function authenticateCredentials(
@@ -265,15 +303,29 @@ export async function authenticateCredentials(
   if (!user.isActive) {
     // Pending activation vs administrative suspension: a self-registered
     // teacher (registrationLinkId set) that is inactive is AWAITING the
-    // IT coordinator's supervisor assignment — say so honestly instead
-    // of the generic suspension message. Deactivated provisioned
-    // accounts keep the original INACTIVE semantics.
+    // IT coordinator's supervisor assignment. The correct credentials
+    // establish a PENDING session — valid cookie, zero data access,
+    // dedicated teacher gate screen. Deactivated provisioned accounts
+    // keep the original INACTIVE lockout semantics.
     if (user.role === "TEACHER" && user.registrationLinkId) {
+      // Legacy healing: rows created before the pre-verified policy may
+      // lack the (now irrelevant) verification stamp. Activation remains
+      // the supervisor assignment, never the email inbox.
+      if (!user.emailVerifiedAt) {
+        await db.user.update({
+          where: { id: user.id },
+          data: { emailVerifiedAt: new Date() },
+        });
+      }
+      await db.user.update({
+        where: { id: user.id },
+        data: { lastLoginAt: new Date() },
+      });
       return {
-        ok: false,
-        code: "PENDING_ACTIVATION",
-        message:
-          "حسابك قيد التفعيل — بانتظار أن يُسندك منسق تقنية المعلومات في مدرستك إلى المشرف التربوي ويُفعّل حسابك",
+        ok: true,
+        userId: user.id,
+        tokenVersion: user.tokenVersion,
+        pendingActivation: true,
       };
     }
     return {
@@ -301,7 +353,12 @@ export async function authenticateCredentials(
     data: { lastLoginAt: new Date() },
   });
 
-  return { ok: true, userId: user.id, tokenVersion: user.tokenVersion };
+  return {
+    ok: true,
+    userId: user.id,
+    tokenVersion: user.tokenVersion,
+    pendingActivation: false,
+  };
 }
 
 /** Invalidate every existing session of a user (logout everywhere). */
@@ -328,7 +385,7 @@ export async function requestPasswordReset(
   const user = await db.user.findUnique({
     where: { email: normalizeEmail(email) },
   });
-  
+
   if (user && user.isActive) {
     const rawToken = await issuePasswordResetToken(user.id);
     const mailer = deps?.mailer ?? defaultMailSender;
