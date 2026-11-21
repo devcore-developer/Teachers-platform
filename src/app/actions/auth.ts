@@ -136,6 +136,18 @@ export async function registerAction(
     };
   }
 
+  // Session hygiene (the reported incident): the public registration
+  // form NEVER inherits or preserves an existing session. A visitor who
+  // was already signed in — e.g. the school manager testing their own
+  // link — must leave this form either as the NEW pending teacher
+  // ("created") or fully anonymous ("duplicate_suppressed"). The old
+  // cookie must not survive the redirect: otherwise /pending-activation
+  // state 1 (active session -> redirect "/") bounces the visitor
+  // straight into their PREVIOUS account's dashboard, which looks
+  // exactly like "registering a teacher opened the manager account".
+  // A failed validation above keeps the current session untouched.
+  await destroySessionCookie();
+
   // Both outcomes land on the SAME generic pending screen — no
   // account-existence disclosure.
   //

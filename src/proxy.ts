@@ -16,9 +16,10 @@ import { SESSION_COOKIE, verifySessionToken } from "@/lib/auth/token";
 /* WHAT IT ENFORCES (edge-safe — jose only, NO database in the edge     */
 /* runtime):                                                            */
 /*   1. A visitor with a VALID signed session cookie never lingers on   */
-/*      the auth gates (/login, /register, password recovery, email     */
-/*      verification) — they are bounced to "/" where the server-side   */
-/*      role/activation gates take over.                                */
+/*      the auth gates (/login, password recovery, email verification)  */
+/*      — they are bounced to "/" where the server-side role/activation */
+/*      gates take over. (/register is intentionally open to signed-in  */
+/*      visitors — see GATE_PREFIXES below.)                            */
 /*   2. A visitor WITHOUT a valid session cookie reaches ONLY the       */
 /*      public gate surfaces; every other path is redirected to         */
 /*      /login?next=<original path> before any page code runs.          */
@@ -42,10 +43,22 @@ import { SESSION_COOKIE, verifySessionToken } from "@/lib/auth/token";
 /* relies on everywhere else).                                          */
 /* ------------------------------------------------------------------ */
 
-/** Auth gates: signed-in users are bounced to "/" (state 1). */
+/**
+ * Auth gates: signed-in users are bounced to "/" (state 1).
+ *
+ * /register is deliberately NOT a gate: the registration link is a
+ * public surface a signed-in visitor must be able to open — the school
+ * manager testing their own link, or a staff member creating their
+ * teacher account. Bouncing them to "/" here was the reported incident
+ * ("the registration link opened the manager account"): it dropped the
+ * signed-in manager straight into their dashboard before the form ever
+ * rendered. Session hygiene is enforced at submit time instead —
+ * registerAction destroys any inherited cookie before issuing the
+ * pending session (or leaving the visitor anonymous), and the register
+ * page shows an explicit "your current session will end" notice.
+ */
 const GATE_PREFIXES = [
   "/login",
-  "/register",
   "/forgot-password",
   "/reset-password",
   "/verify-email",

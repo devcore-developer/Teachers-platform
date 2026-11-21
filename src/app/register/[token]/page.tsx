@@ -4,6 +4,7 @@ import Link from "next/link";
 import { CircleOff, Clock, GraduationCap, Link2Off } from "lucide-react";
 
 import { AuthCard } from "@/components/auth/auth-card";
+import { getCurrentUser, getPendingTeacherSession } from "@/lib/auth/session";
 import {
   resolveRegisterBranding,
   resolveRegisterEntry,
@@ -42,6 +43,14 @@ export default async function RegisterPage({
 
   const entry = await resolveRegisterEntry(rawParam);
 
+  // Session transparency: a visitor who is already signed in (the school
+  // manager testing their own link, a staff member with an existing
+  // account) is told UP FRONT that submitting this public form ends
+  // their current session — registerAction destroys any inherited cookie
+  // by design, so nobody slides out of this form into a previous account.
+  const activeUser = await getCurrentUser();
+  const existingSession = activeUser ?? (await getPendingTeacherSession());
+
   if (entry.kind === "token" && entry.resolution.status === "valid") {
     return (
       <div style={wrapperStyle}>
@@ -50,6 +59,17 @@ export default async function RegisterPage({
           title="تسجيل معلم جديد"
           description="أنشئ حسابك المهني عبر رابط مدرستك المخصص — بياناتك تبقى داخل مدرستك، ويُفعَّل حسابك بعد أن يُسندك منسق تقنية المعلومات إلى مشرفك التربوي."
         >
+          {existingSession ? (
+            <p className="rounded-xl border border-amber-300/60 bg-amber-50 px-4 py-3 text-xs leading-relaxed text-amber-800">
+              تنبيه: لديك جلسة نشطة حاليًا بحساب آخر (
+              <span dir="ltr" className="font-bold">
+                {existingSession.email}
+              </span>
+              ) — إرسال نموذج التسجيل سينهي تلك الجلسة تلقائيًا وينقلك إلى
+              شاشة «الحساب قيد التفعيل» الخاصة بالحساب الجديد. إذا أردت
+              العودة إلى حسابك الحالي فلا تُرسل النموذج.
+            </p>
+          ) : null}
           <RegisterForm
             token={rawParam}
             branches={entry.resolution.branches}
