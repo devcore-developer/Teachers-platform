@@ -232,7 +232,7 @@ export function TeacherAdminPanels({
           name="newEmail"
           type="email"
           dir="ltr"
-          placeholder="new@qurtuba.edu.sa"
+          placeholder="teacher@school.edu.sa"
           required
         />
         {emailState.fieldErrors?.newEmail && (

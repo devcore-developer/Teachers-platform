@@ -7,7 +7,7 @@ import { requireItCoordinatorContext } from "@/lib/auth/dev-admin";
 import { getItDashboardStats } from "@/lib/it/service";
 
 export const metadata = {
-  title: "لوحة تقنية المعلومات | منارة قرطبة",
+  title: "لوحة تقنية المعلومات | منارة",
 };
 
 export const dynamic = "force-dynamic";

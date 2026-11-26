@@ -15,7 +15,7 @@ import {
 } from "@/app/growth/ui";
 
 export const metadata = {
-  title: "ملف النمو المهني | منارة قرطبة",
+  title: "ملف النمو المهني | منارة",
 };
 
 /**

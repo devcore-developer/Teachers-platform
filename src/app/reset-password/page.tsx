@@ -8,7 +8,7 @@ import { peekPasswordResetToken } from "@/lib/auth/one-time-tokens";
 import { ResetPasswordForm } from "./reset-password-form";
 
 export const metadata = {
-  title: "إعادة تعيين كلمة المرور | منارة قرطبة",
+  title: "إعادة تعيين كلمة المرور | منارة",
 };
 
 export const dynamic = "force-dynamic";

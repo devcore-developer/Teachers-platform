@@ -96,7 +96,7 @@ const slugField = z
   .transform((v) => (v && v.length > 0 ? v : undefined))
   .refine((v) => v === undefined || SLUG_PATTERN.test(v), {
     message:
-      "الرابط المختصر يجب أن يحتوي على حروف إنجليزية صغيرة وأرقام وشرطات فقط (مثال: qurtuba-school)",
+      "الرابط المختصر يجب أن يحتوي على حروف إنجليزية صغيرة وأرقام وشرطات فقط (مثال: elite-model-school)",
   });
 
 const logoUrlField = z

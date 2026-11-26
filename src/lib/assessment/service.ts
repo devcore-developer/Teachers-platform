@@ -363,13 +363,20 @@ function managerGuard(ctx: AdminContext): AssessmentResult<never> | null {
   return null;
 }
 
-/** Resolve the owning school for a new assessment from the actor. */
-function resolveScope(
+/**
+ * Resolve the owning school for a new assessment from the ACTOR — the
+ * client-supplied scope/schoolId are never trusted for school-scoped
+ * roles (development-office manager, school manager AND educational
+ * supervisor): they are pinned to their own school and can never create
+ * platform-wide or foreign-school records. Only SUPER_ADMIN may choose
+ * a tenant explicitly, and the chosen school must exist.
+ */
+async function resolveScope(
   ctx: AdminContext,
   scope: "platform" | "school",
   schoolId: string | undefined
-): { ok: true; schoolId: string | null } | { ok: false; message: string; code: AssessmentErrorCode } {
-  if (ctx.role === "DEVELOPMENT_OFFICE_MANAGER") {
+): Promise<{ ok: true; schoolId: string | null } | { ok: false; message: string; code: AssessmentErrorCode }> {
+  if (ctx.role !== "SUPER_ADMIN") {
     if (scope === "platform") {
       return {
         ok: false,
@@ -377,15 +384,36 @@ function resolveScope(
         code: "FORBIDDEN",
       };
     }
+    if (!ctx.schoolId) {
+      // Defense in depth — school-scoped actors always carry a school
+      // (requireAdminContext/requireSupervisorContext guarantee it).
+      return {
+        ok: false,
+        message: "حسابك غير مرتبط بمدرسة — لا يمكن إنشاء اختبارات",
+        code: "FORBIDDEN",
+      };
+    }
     return { ok: true, schoolId: ctx.schoolId };
   }
-  // SUPER_ADMIN
+  // SUPER_ADMIN — explicit scope choice; the target school must exist
+  // so no assessment is ever created with a dangling tenant reference.
   if (scope === "platform") return { ok: true, schoolId: null };
   if (!schoolId) {
     return {
       ok: false,
       message: "اختر المدرسة المالكة للاختبار",
       code: "VALIDATION_ERROR",
+    };
+  }
+  const school = await db.school.findUnique({
+    where: { id: schoolId },
+    select: { id: true },
+  });
+  if (!school) {
+    return {
+      ok: false,
+      message: "المدرسة المحددة غير موجودة",
+      code: "RELATION_ERROR",
     };
   }
   return { ok: true, schoolId };
@@ -530,8 +558,19 @@ export async function listAssessmentsForManage(
   const guard = managerGuard(ctx);
   if (guard) return guard;
 
+  // Tenant fence — the listing is where cross-school leakage is most
+  // visible, so EVERY school-scoped role (development-office manager,
+  // school manager AND educational supervisor) is pinned to its own
+  // school here. SUPER_ADMIN alone browses the whole platform.
   const where: Prisma.AssessmentWhereInput = {};
-  if (ctx.role === "DEVELOPMENT_OFFICE_MANAGER") {
+  if (ctx.role !== "SUPER_ADMIN") {
+    if (!ctx.schoolId) {
+      // Fail closed — no school binding, no directory.
+      return assessmentFail(
+        "حسابك غير مرتبط بمدرسة — لا يمكن عرض الاختبارات",
+        "FORBIDDEN"
+      );
+    }
     where.schoolId = ctx.schoolId;
   }
   if (filters.status && filters.status.trim().length > 0) {
@@ -799,7 +838,7 @@ export async function createAssessment(
   if (!parsed.success) return validationFail(parsed.error);
   const input = parsed.data;
 
-  const scope = resolveScope(ctx, input.scope, input.schoolId);
+  const scope = await resolveScope(ctx, input.scope, input.schoolId);
   if (!scope.ok) return scope;
 
   const relationError = await validateCourseBinding(scope.schoolId, input.courseId);
@@ -2102,8 +2141,11 @@ export async function listSupervisorResults(
   if (viewer.role !== "EDUCATIONAL_SUPERVISOR") {
     return assessmentFail("هذه الشاشة مخصصة للمشرفين التربويين", "FORBIDDEN");
   }
+  // Fail closed — a supervisor without a school binding gets an empty
+  // list, never a platform-wide scan of every teacher's attempts.
+  if (!viewer.schoolId) return { ok: true, data: [] };
   const assignments = await db.teacherSupervisorAssignment.findMany({
-    where: { supervisorId: viewer.id, schoolId: viewer.schoolId ?? undefined },
+    where: { supervisorId: viewer.id, schoolId: viewer.schoolId },
     select: { teacherId: true },
   });
   const teacherIds = assignments.map((assignment) => assignment.teacherId);

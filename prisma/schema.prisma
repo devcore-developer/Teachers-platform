@@ -1,4 +1,4 @@
-// Manarat Qurtubah — data model (production: PostgreSQL on Neon).
+// Manara — data model (production: PostgreSQL on Neon).
 //
 // The schema was designed database-agnostic from day one: no native
 // enums (canonical English string keys validated with Zod on every

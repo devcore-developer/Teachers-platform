@@ -3,6 +3,7 @@ import { ArrowLeft, KeyRound, UserCheck } from "lucide-react";
 
 import { SectionCard } from "@/components/platform/section-card";
 import { StatusBadge } from "@/components/platform/status-badge";
+import { db } from "@/lib/db";
 import { roleLabel } from "@/lib/auth/roles";
 import { getItDashboardStats } from "@/lib/it/service";
 
@@ -19,12 +20,19 @@ export async function ItCoordinatorDashboard({
   name: string;
   schoolId: string;
 }) {
-  const stats = await getItDashboardStats(schoolId);
+  const [stats, school] = await Promise.all([
+    getItDashboardStats(schoolId),
+    db.school.findUnique({ where: { id: schoolId }, select: { nameAr: true } }),
+  ]);
 
   return (
     <div className="space-y-6">
       <div className="rounded-2xl border bg-card p-5 shadow-xs">
-        <p className="text-sm text-muted-foreground">أهلًا بك في منارة قرطبة</p>
+        <p className="text-sm text-muted-foreground">
+          {school
+            ? `أهلًا بك في منارة — ${school.nameAr}`
+            : "أهلًا بك في منارة"}
+        </p>
         <p className="mt-0.5 text-lg font-extrabold">
           {name}{" "}
           <span className="ms-1 rounded-full bg-brand-50 px-2.5 py-0.5 text-xs font-bold text-brand-700">

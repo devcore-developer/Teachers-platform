@@ -7,7 +7,7 @@ import { hashPassword } from "@/lib/auth/password";
 /*                                                                      */
 /* The ORIGINAL platform imported .xlsx/.xls/.csv through the SheetJS   */
 /* CDN and — importantly — its own "تحميل قالب Excel" button downloaded */
-/* a UTF-8-BOM CSV template (Qurtuba_Assignment_Template.csv). This     */
+/* a UTF-8-BOM CSV template (Manara_Assignment_Template.csv). This     */
 /* service keeps the exact same import contract WITHOUT adding a        */
 /* dependency: CSV files (Excel opens and saves them natively) parsed   */
 /* server-side, with the ORIGINAL column aliases and the ORIGINAL       */

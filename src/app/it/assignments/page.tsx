@@ -5,7 +5,7 @@ import { itTeacherQuerySchema } from "@/lib/validation/it";
 import { AssignmentsClient } from "./assignments-client";
 
 export const metadata = {
-  title: "إسناد المعلمين | منارة قرطبة",
+  title: "إسناد المعلمين | منارة",
 };
 
 export const dynamic = "force-dynamic";

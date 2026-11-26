@@ -10,7 +10,7 @@ import { growthLevelLabel } from "@/config/growth";
 import { TeacherAdminPanels } from "@/app/teachers/[id]/teacher-admin-panels";
 
 export const metadata = {
-  title: "الملف الإداري للمعلم | منارة قرطبة",
+  title: "الملف الإداري للمعلم | منارة",
 };
 
 /**

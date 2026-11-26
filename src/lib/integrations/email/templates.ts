@@ -11,7 +11,7 @@
  * rest of the product).
  */
 
-const PLATFORM_NAME = "منصة تطوير المعلمين بمنارة قرطبة";
+const PLATFORM_NAME = "منصة منارة";
 const BRAND_BLUE = "#1D5BD6";
 
 export interface RenderedEmail {

@@ -15,6 +15,7 @@ import Link from "next/link";
 
 import { SectionCard } from "@/components/platform/section-card";
 import { StatusBadge } from "@/components/platform/status-badge";
+import { db } from "@/lib/db";
 import { branchStageLabel } from "@/lib/validation/schools";
 import { roleLabel } from "@/lib/auth/roles";
 import type { SafeUser } from "@/lib/auth/session";
@@ -283,10 +284,22 @@ export async function RoleDashboard({ user }: { user: SafeUser }) {
   );
 }
 
-function WelcomeHeader({ user }: { user: SafeUser }) {
+/**
+ * Greeting carries the ACTING user's school identity, loaded live from
+ * the School record — never a hardcoded school name (multi-tenant rule).
+ */
+async function WelcomeHeader({ user }: { user: SafeUser }) {
+  const school = user.schoolId
+    ? await db.school.findUnique({
+        where: { id: user.schoolId },
+        select: { nameAr: true },
+      })
+    : null;
   return (
     <div className="rounded-2xl border bg-card p-5 shadow-xs">
-      <p className="text-sm text-muted-foreground">أهلًا بك في منارة قرطبة</p>
+      <p className="text-sm text-muted-foreground">
+        {school ? `أهلًا بك في منارة — ${school.nameAr}` : "أهلًا بك في منارة"}
+      </p>
       <p className="mt-0.5 text-lg font-extrabold">
         {user.name}{" "}
         <span className="ms-1 rounded-full bg-brand-50 px-2.5 py-0.5 text-xs font-bold text-brand-700">

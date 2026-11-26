@@ -4,8 +4,8 @@ import type { PlatformBranding } from "@/lib/types";
  * Platform identity (NOT a school identity).
  *
  * The platform is a multi-school system: «منارة» is the product operated
- * by «منصة التنمية المهنية», while every school tenant (قرطبة، الأندلس،
- * النور…) carries its own name, logo and colors loaded dynamically from
+ * by «مكتب التطوير التربوي», while every school tenant carries its own
+ * name, logo and colors loaded dynamically from
  * the database — see src/lib/branding.ts.
  *
  * This object is the FALLBACK identity shown when no school context is
@@ -15,7 +15,7 @@ import type { PlatformBranding } from "@/lib/types";
  */
 export const defaultBranding: PlatformBranding = {
   productName: "منارة",
-  subtitle: "منصة التنمية المهنية",
+  subtitle: "مكتب التطوير التربوي",
   shortName: "منارة",
   logoUrl: undefined,
   currentSchool: undefined,

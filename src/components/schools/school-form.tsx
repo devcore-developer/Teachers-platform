@@ -172,7 +172,7 @@ export function SchoolForm({ mode, initial }: SchoolFormProps) {
             id="nameAr"
             name="nameAr"
             defaultValue={initial?.nameAr}
-            placeholder="مثال: مدرسة قرطبة النموذجية"
+            placeholder="مثال: مدرسة النخبة النموذجية"
             required
             aria-invalid={Boolean(fieldErrors?.nameAr)}
             className={cn(fieldErrors?.nameAr && "border-error focus-visible:ring-error/30")}
@@ -193,7 +193,7 @@ export function SchoolForm({ mode, initial }: SchoolFormProps) {
               setNameEn(event.target.value);
               if (!slugEdited) setSlug(slugify(event.target.value));
             }}
-            placeholder="Qurtuba Model School"
+            placeholder="Elite Model School"
             dir="ltr"
             aria-invalid={Boolean(fieldErrors?.nameEn)}
             className={cn(fieldErrors?.nameEn && "border-error focus-visible:ring-error/30")}
@@ -218,7 +218,7 @@ export function SchoolForm({ mode, initial }: SchoolFormProps) {
             setSlugEdited(true);
             setSlug(event.target.value);
           }}
-          placeholder="qurtuba-school"
+          placeholder="elite-model-school"
           dir="ltr"
           aria-invalid={Boolean(fieldErrors?.slug)}
           className={cn(

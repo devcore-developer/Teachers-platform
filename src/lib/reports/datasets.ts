@@ -6,13 +6,15 @@ import { toCsv } from "@/lib/reports/csv";
 /* Batch 2 — real-data report datasets (HTML v11/v13/v14 parity).       */
 /*                                                                      */
 /* Every dataset below is built from the DATABASE inside the actor's    */
-/* tenant — the exact original columns and file names, no mock rows:    */
-/*   - Qurtuba_Training_Report.csv  (المعلم/الدورة/المشرف/النتيجة/…)     */
-/*   - Qurtuba_Teachers.csv         (المعرف/المعلم/المدرسة/…/المشرف/…)   */
-/*   - Qurtuba_Courses.csv          (الدورة/المشرف/المدرسة/…/الحالة)     */
-/*   - Qurtuba_Supervisor_Teachers_Analytics.csv (v13 analytics)         */
-/*   - Qurtuba_Manara_Report.json   (the full bundle, same keys)         */
-/*   - Qurtuba_User_Accounts.csv    (v14 — WITHOUT passwords: the       */
+/* tenant — the exact original columns, no mock rows. Export file names */
+/* carry the PLATFORM identity «Manara» — never any single school's     */
+/* name (every tenant downloads the same neutral names):                */
+/*   - Manara_Training_Report.csv  (المعلم/الدورة/المشرف/النتيجة/…)      */
+/*   - Manara_Teachers.csv         (المعرف/المعلم/المدرسة/…/المشرف/…)    */
+/*   - Manara_Courses.csv          (الدورة/المشرف/المدرسة/…/الحالة)      */
+/*   - Manara_Supervisor_Teachers_Analytics.csv (v13 analytics)          */
+/*   - Manara_Manara_Report.json   (the full bundle, same keys)          */
+/*   - Manara_User_Accounts.csv    (v14 — WITHOUT passwords: the        */
 /*     original exported plaintext passwords, which is a vulnerability; */
 /*     the secure version omits the password column deliberately).      */
 /* ------------------------------------------------------------------ */
@@ -24,17 +26,25 @@ export type ReportActor =
   | { role: "EDUCATIONAL_SUPERVISOR"; id: string; schoolId: string | null };
 
 /**
+ * Tenant filter that matches NO school row — used to FAIL CLOSED when a
+ * school-scoped actor somehow has no school binding: a missing binding
+ * must never degrade into a platform-wide query.
+ */
+const NO_TENANT = { schoolId: "__tenant_none__" };
+
+/**
  * Tenant filter for office/admin reports (null = whole platform).
  * SCHOOL_MANAGER mirrors DEVELOPMENT_OFFICE_MANAGER: both are
  * structurally confined to their OWN school — the id comes from the
- * session/DB, never from a client payload.
+ * session/DB, never from a client payload. The educational supervisor
+ * is equally school-pinned and fails closed without a binding.
  */
 function schoolWhere(actor: ReportActor, schoolId?: string | null) {
   if (actor.role === "DEVELOPMENT_OFFICE_MANAGER" || actor.role === "SCHOOL_MANAGER") {
-    return { schoolId: actor.schoolId };
+    return actor.schoolId ? { schoolId: actor.schoolId } : NO_TENANT;
   }
   if (actor.role === "EDUCATIONAL_SUPERVISOR") {
-    return { schoolId: actor.schoolId ?? undefined };
+    return actor.schoolId ? { schoolId: actor.schoolId } : NO_TENANT;
   }
   return schoolId ? { schoolId } : {};
 }
@@ -82,7 +92,7 @@ export async function buildTrainingReport(actor: ReportActor): Promise<ReportFil
   }
 
   return {
-    filename: "Qurtuba_Training_Report.csv",
+    filename: "Manara_Training_Report.csv",
     mime: "text/csv",
     body: toCsv(rows),
   };
@@ -135,7 +145,7 @@ export async function buildTeachersReport(actor: ReportActor): Promise<ReportFil
   }
 
   return {
-    filename: "Qurtuba_Teachers.csv",
+    filename: "Manara_Teachers.csv",
     mime: "text/csv",
     body: toCsv(rows),
   };
@@ -178,7 +188,7 @@ export async function buildCoursesReport(actor: ReportActor): Promise<ReportFile
   }
 
   return {
-    filename: "Qurtuba_Courses.csv",
+    filename: "Manara_Courses.csv",
     mime: "text/csv",
     body: toCsv(rows),
   };
@@ -219,11 +229,26 @@ export async function buildSupervisorAnalytics(
   const schoolId = supervisor?.schoolId ?? null;
   const branchIds = supervisor?.supervisorAssignments.map((row) => row.branchId) ?? [];
 
+  // Fail closed — a supervisor without a school binding gets an EMPTY
+  // analytics report, never a platform-wide scan of every teacher.
+  if (!schoolId) {
+    const emptyRows: Array<Array<string | number | null>> = [
+      ["المعرف", "المعلم", "المدرسة", "الدورات المسندة", "الدورات المكتملة", "نسبة الإنجاز", "الساعات", "متوسط الاختبار", "الشهادات", "المستوى"],
+    ];
+    return {
+      filename: "Manara_Supervisor_Teachers_Analytics.csv",
+      mime: "text/csv",
+      body: toCsv(emptyRows),
+      kpis: { teachers: 0, courses: 0, rate: 0, totalHours: 0 },
+      rows: [],
+    };
+  }
+
   const teachers = await db.user.findMany({
     where: {
       role: "TEACHER",
       isActive: true,
-      ...(schoolId ? { schoolId } : {}),
+      schoolId,
       OR: [
         { teacherSupervision: { supervisorId: actor.id } },
         ...(branchIds.length > 0 ? [{ branchId: { in: branchIds } }] : []),
@@ -308,7 +333,7 @@ export async function buildSupervisorAnalytics(
   ];
 
   return {
-    filename: "Qurtuba_Supervisor_Teachers_Analytics.csv",
+    filename: "Manara_Supervisor_Teachers_Analytics.csv",
     mime: "text/csv",
     body: toCsv(csvRows),
     kpis: {
@@ -331,7 +356,7 @@ export async function buildSupervisorAnalytics(
 export async function buildAccountsReport(actor: ReportActor): Promise<ReportFile> {
   if (actor.role === "EDUCATIONAL_SUPERVISOR") {
     return {
-      filename: "Qurtuba_User_Accounts.csv",
+      filename: "Manara_User_Accounts.csv",
       mime: "text/csv",
       body: toCsv([["غير مصرح"]]),
     };
@@ -374,7 +399,7 @@ export async function buildAccountsReport(actor: ReportActor): Promise<ReportFil
   }
 
   return {
-    filename: "Qurtuba_User_Accounts.csv",
+    filename: "Manara_User_Accounts.csv",
     mime: "text/csv",
     body: toCsv(rows),
   };
@@ -534,7 +559,7 @@ export async function buildBundleReport(actor: ReportActor): Promise<ReportFile>
   };
 
   return {
-    filename: "Qurtuba_Manara_Report.json",
+    filename: "Manara_Manara_Report.json",
     mime: "application/json",
     body: JSON.stringify(payload, null, 2),
   };

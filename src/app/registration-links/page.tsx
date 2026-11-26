@@ -8,7 +8,7 @@ import {
 import { LinkManager } from "./link-manager";
 
 export const metadata = {
-  title: "إدارة روابط تسجيل المعلمين | منارة قرطبة",
+  title: "إدارة روابط تسجيل المعلمين | منارة",
 };
 
 export const dynamic = "force-dynamic";

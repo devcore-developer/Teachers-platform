@@ -66,8 +66,9 @@ export default async function ReportPrintPage({
       <ReportDocument report={report.data} rows={report.data.rows} />
 
       <p className="mt-6 border-t border-slate-200 pt-3 text-center text-[10px] text-slate-400">
-        منارة قرطبة — منصة التطوير المهني للمعلمين — تقرير مولّد آليًا من بيانات المنصة
+        {`منارة — منصة التطوير المهني للمعلمين${report.data.meta.schoolName ? ` — ${report.data.meta.schoolName}` : ""} — تقرير مولّد آليًا من بيانات المنصة`}
       </p>
+
     </div>
   );
 }

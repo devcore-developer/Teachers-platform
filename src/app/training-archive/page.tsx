@@ -16,7 +16,7 @@ import { ANNUAL_HOURS_TARGET, annualHoursPercent } from "@/config/growth";
 import { ArchiveActions } from "@/app/training-archive/archive-actions";
 
 export const metadata = {
-  title: "السجل التدريبي السنوي | منارة قرطبة",
+  title: "السجل التدريبي السنوي | منارة",
 };
 
 /**

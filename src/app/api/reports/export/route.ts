@@ -18,12 +18,12 @@ import { downloadHeaders } from "@/lib/reports/csv";
  * GET /api/reports/export?type=<type>[&format=json]
  *
  * Types (original HTML file names preserved):
- *   training   -> Qurtuba_Training_Report.csv
- *   teachers   -> Qurtuba_Teachers.csv
- *   courses    -> Qurtuba_Courses.csv
- *   supervisor -> Qurtuba_Supervisor_Teachers_Analytics.csv (supervisor scope)
- *   accounts   -> Qurtuba_User_Accounts.csv (WITHOUT passwords — hardened)
- *   bundle     -> Qurtuba_Manara_Report.json (format=json forced)
+ *   training   -> Manara_Training_Report.csv
+ *   teachers   -> Manara_Teachers.csv
+ *   courses    -> Manara_Courses.csv
+ *   supervisor -> Manara_Supervisor_Teachers_Analytics.csv (supervisor scope)
+ *   accounts   -> Manara_User_Accounts.csv (WITHOUT passwords — hardened)
+ *   bundle     -> Manara_Manara_Report.json (format=json forced)
  *
  * Tenant rules: the office manager AND the school manager are ALWAYS
  * confined to their own school (session-derived scope; a manager with

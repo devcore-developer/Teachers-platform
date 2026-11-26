@@ -10,7 +10,7 @@ import {
 import { MessagesClient } from "@/app/messages/messages-client";
 
 export const metadata = {
-  title: "الرسائل | منارة قرطبة",
+  title: "الرسائل | منارة",
 };
 
 /**

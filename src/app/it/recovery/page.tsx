@@ -5,7 +5,7 @@ import { itTeacherQuerySchema } from "@/lib/validation/it";
 import { RecoveryClient } from "./recovery-client";
 
 export const metadata = {
-  title: "استعادة حسابات المعلمين | منارة قرطبة",
+  title: "استعادة حسابات المعلمين | منارة",
 };
 
 export const dynamic = "force-dynamic";

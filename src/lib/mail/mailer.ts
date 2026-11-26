@@ -78,7 +78,7 @@ export const defaultMailSender: MailSender = async (payload) => {
       return { ok: false, error: "smtp_not_configured" };
     }
     const info = await transport.sendMail({
-      from: process.env.MAIL_FROM ?? "منارة قرطبة <no-reply@manara-qurtuba.local>",
+      from: process.env.MAIL_FROM ?? "منارة <no-reply@manara.local>",
       ...payload,
     });
 
@@ -107,7 +107,7 @@ const shell = (title: string, bodyHtml: string) => `
   <body style="margin:0;padding:24px;background:#f1f5f9;font-family:'Segoe UI',Tahoma,Arial,sans-serif;">
     <div style="max-width:560px;margin:0 auto;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0;">
       <div style="background:#1D5BD6;padding:20px 24px;color:#ffffff;font-size:18px;font-weight:700;">
-        منارة قرطبة — منصة التنمية المهنية للمعلمين
+        منارة — منصة التنمية المهنية للمعلمين
       </div>
       <div style="padding:24px;color:#0f172a;line-height:1.9;">
         <h2 style="margin:0 0 12px;font-size:18px;">${title}</h2>
@@ -134,11 +134,11 @@ export function buildVerificationEmail(
 ): Omit<MailPayload, "to"> {
   const title = `مرحبًا ${name}، أكّد بريدك الإلكتروني`;
   const body = `
-    <p>شكرًا لتسجيلك في منصة منارة قرطبة. لتصبح بيانات حسابك موثّقة وتتمكن من تسجيل الدخول، أكّد بريدك الإلكتروني خلال 24 ساعة.</p>
+    <p>شكرًا لتسجيلك في منصة منارة. لتصبح بيانات حسابك موثّقة وتتمكن من تسجيل الدخول، أكّد بريدك الإلكتروني خلال 24 ساعة.</p>
     ${actionButton(verificationUrl, "تأكيد البريد الإلكتروني")}
     <p style="font-size:13px;color:#475569;">رابط التأكيد يُستخدم مرة واحدة فقط وينتهي بعد 24 ساعة.</p>`;
   return {
-    subject: "تأكيد البريد الإلكتروني — منصة منارة قرطبة",
+    subject: "تأكيد البريد الإلكتروني — منصة منارة",
     html: shell(title, body),
     text: `مرحبًا ${name}،\nأكّد بريدك الإلكتروني خلال 24 ساعة عبر الرابط التالي (يُستخدم مرة واحدة):\n${verificationUrl}\n\nإذا لم تطلب التسجيل تجاهل هذه الرسالة.`,
   };
@@ -154,7 +154,7 @@ export function buildPasswordResetEmail(
     ${actionButton(resetUrl, "اختيار كلمة مرور جديدة")}
     <p style="font-size:13px;color:#475569;">لم تطلب إعادة التعيين؟ تجاهل هذه الرسالة وكلمة مرورك الحالية تعمل كما هي.</p>`;
   return {
-    subject: "إعادة تعيين كلمة المرور — منصة منارة قرطبة",
+    subject: "إعادة تعيين كلمة المرور — منصة منارة",
     html: shell(title, body),
     text: `وصلنا طلب لإعادة تعيين كلمة مرور حسابك.\nاستخدم الرابط التالي خلال ساعة (مرة واحدة فقط):\n${resetUrl}\n\nإذا لم تطلب ذلك تجاهل الرسالة.`,
   };

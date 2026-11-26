@@ -7,7 +7,7 @@ import { requireUser } from "@/lib/auth/session";
 import { AccountSecurityForms } from "@/app/account-security/account-security-forms";
 
 export const metadata = {
-  title: "أمان الحساب | منارة قرطبة",
+  title: "أمان الحساب | منارة",
 };
 
 /**

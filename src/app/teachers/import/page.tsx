@@ -4,7 +4,7 @@ import { requireAdminContext } from "@/lib/auth/dev-admin";
 import { ImportClient } from "@/app/teachers/import/import-client";
 
 export const metadata = {
-  title: "استيراد الإسنادات | منارة قرطبة",
+  title: "استيراد الإسنادات | منارة",
 };
 
 /**

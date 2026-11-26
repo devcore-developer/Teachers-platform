@@ -6,7 +6,7 @@ import { resolvePublicBranding } from "@/lib/branding";
 import { ForgotPasswordForm } from "./forgot-password-form";
 
 export const metadata = {
-  title: "استعادة كلمة المرور | منارة قرطبة",
+  title: "استعادة كلمة المرور | منارة",
 };
 
 /**

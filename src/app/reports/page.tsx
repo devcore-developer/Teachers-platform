@@ -22,7 +22,7 @@ import {
 import { ReportsExportButtons } from "@/app/reports/reports-client";
 
 export const metadata = {
-  title: "التقارير | منارة قرطبة",
+  title: "التقارير | منارة",
 };
 
 /**
@@ -261,7 +261,7 @@ export default async function ReportsPage() {
         <div className="mt-6">
           <SectionCard
             title="تفاصيل المعلمين"
-            description="نفس أعمدة تقرير Qurtuba_Supervisor_Teachers_Analytics.csv — من بيانات حقيقية."
+            description="نفس أعمدة تقرير Manara_Supervisor_Teachers_Analytics.csv — من بيانات حقيقية."
           >
             {report.rows.length === 0 ? (
               <EmptyState
@@ -362,7 +362,7 @@ export default async function ReportsPage() {
                 <span className="min-w-0 flex-1">
                   <span className="block text-sm font-bold">تقرير التدريب التفصيلي</span>
                   <span className="block text-xs text-muted-foreground" dir="ltr">
-                    Qurtuba_Training_Report.csv
+                    Manara_Training_Report.csv
                   </span>
                 </span>
               </a>
@@ -376,7 +376,7 @@ export default async function ReportsPage() {
                 <span className="min-w-0 flex-1">
                   <span className="block text-sm font-bold">تقرير المعلمين</span>
                   <span className="block text-xs text-muted-foreground" dir="ltr">
-                    Qurtuba_Teachers.csv
+                    Manara_Teachers.csv
                   </span>
                 </span>
               </a>
@@ -390,7 +390,7 @@ export default async function ReportsPage() {
                 <span className="min-w-0 flex-1">
                   <span className="block text-sm font-bold">تقرير الدورات</span>
                   <span className="block text-xs text-muted-foreground" dir="ltr">
-                    Qurtuba_Courses.csv
+                    Manara_Courses.csv
                   </span>
                 </span>
               </a>
@@ -404,7 +404,7 @@ export default async function ReportsPage() {
                 <span className="min-w-0 flex-1">
                   <span className="block text-sm font-bold">تقرير الحسابات (بدون كلمات المرور)</span>
                   <span className="block text-xs text-muted-foreground" dir="ltr">
-                    Qurtuba_User_Accounts.csv
+                    Manara_User_Accounts.csv
                   </span>
                 </span>
               </a>
@@ -418,7 +418,7 @@ export default async function ReportsPage() {
                 <span className="min-w-0 flex-1">
                   <span className="block text-sm font-bold">الحزمة الشاملة JSON</span>
                   <span className="block text-xs text-muted-foreground" dir="ltr">
-                    Qurtuba_Manara_Report.json
+                    Manara_Manara_Report.json
                   </span>
                 </span>
               </a>

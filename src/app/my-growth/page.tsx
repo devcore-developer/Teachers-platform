@@ -11,7 +11,7 @@ import {
 } from "@/app/growth/ui";
 
 export const metadata = {
-  title: "نموي المهني | منارة قرطبة",
+  title: "نموي المهني | منارة",
 };
 
 /**

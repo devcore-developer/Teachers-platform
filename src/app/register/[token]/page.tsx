@@ -12,7 +12,7 @@ import {
 import { RegisterForm } from "./register-form";
 
 export const metadata = {
-  title: "تسجيل معلم جديد | منارة قرطبة",
+  title: "تسجيل معلم جديد | منارة",
 };
 
 export const dynamic = "force-dynamic";

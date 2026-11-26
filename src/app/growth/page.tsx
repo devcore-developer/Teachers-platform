@@ -17,7 +17,7 @@ import {
 } from "@/app/growth/ui";
 
 export const metadata = {
-  title: "النمو المهني — لوحة الإدارة | منارة قرطبة",
+  title: "النمو المهني — لوحة الإدارة | منارة",
 };
 
 /**

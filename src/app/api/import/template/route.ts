@@ -6,8 +6,9 @@ import { downloadHeaders } from "@/lib/reports/csv";
 
 /**
  * Batch 2 — the ORIGINAL Excel/CSV import template
- * (Qurtuba_Assignment_Template.csv — UTF-8 BOM, exact original headers
+ * (Manara_Assignment_Template.csv — UTF-8 BOM, exact original headers
  * and the original demo row). Excel opens and saves this natively.
+ * The file name carries the platform identity — never a school name.
  */
 export const dynamic = "force-dynamic";
 
@@ -20,6 +21,6 @@ export async function GET() {
     return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
   }
   return new NextResponse(assignmentTemplateCsv(), {
-    headers: downloadHeaders("Qurtuba_Assignment_Template.csv", "text/csv"),
+    headers: downloadHeaders("Manara_Assignment_Template.csv", "text/csv"),
   });
 }

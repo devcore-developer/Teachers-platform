@@ -11,7 +11,7 @@ import { adminGrowthBoard } from "@/lib/growth/service";
 import { db } from "@/lib/db";
 
 export const metadata = {
-  title: "إدارة المعلمين | منارة قرطبة",
+  title: "إدارة المعلمين | منارة",
 };
 
 /**

@@ -45,7 +45,7 @@ export async function GET() {
   return NextResponse.json(
     {
       ok,
-      service: "manarat-qurtubah-platform",
+      service: "manara-platform",
       time: new Date().toISOString(),
       latencyMs: Date.now() - startedAt,
       checks: { database, email, scheduler },

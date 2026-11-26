@@ -6,7 +6,7 @@ import { supervisorGrowthBoard } from "@/lib/growth/service";
 import { GrowthBoard } from "@/app/supervision/growth/growth-board";
 
 export const metadata = {
-  title: "النمو المهني | منارة قرطبة",
+  title: "النمو المهني | منارة",
 };
 
 /**
