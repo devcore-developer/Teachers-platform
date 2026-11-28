@@ -1137,7 +1137,10 @@ export async function getCertificateView(
   // Ownership / scope enforcement (server-side, never UI-hidden-only):
   //   TEACHER   → owner only;
   //   SUPER_ADMIN → platform-wide read-only;
-  //   other back-office roles → own school only.
+  //   other back-office roles → own school only. SCHOOL_MANAGER issues
+  //   and signs its school's certificates, so it reads their records
+  //   too — certificateScopeError structurally fences it to its own
+  //   school (ctx.schoolId !== schoolId → FORBIDDEN).
   if (viewer.role === "TEACHER") {
     if (row.teacherId !== viewer.id) {
       return certificateFail(
@@ -1149,6 +1152,7 @@ export async function getCertificateView(
     // read-only platform-wide access — allowed
   } else if (
     viewer.role === "DEVELOPMENT_OFFICE_MANAGER" ||
+    viewer.role === "SCHOOL_MANAGER" ||
     viewer.role === "EDUCATIONAL_SUPERVISOR" ||
     viewer.role === "EDUCATIONAL_DEPUTY"
   ) {

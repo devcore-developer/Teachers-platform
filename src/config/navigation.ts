@@ -14,6 +14,7 @@ import {
   MessageSquare,
   MonitorPlay,
   Palette,
+  MapPinned,
   School as SchoolIcon,
   Settings,
   ShieldCheck,
@@ -69,6 +70,15 @@ export const navItems: NavItem[] = [
     href: "/schools",
     description: "إدارة المدارس المسجلة في المنصة وفروعها ومراحلها التعليمية.",
     icon: Landmark,
+    plannedFeatures: [],
+  },
+  {
+    id: "branches",
+    label: "الفروع",
+    href: "/branches",
+    description:
+      "فروع مدرستك ومراحلها التعليمية ومديروها وعدد معلمي كل فرع — نطاق مدرستك فقط، عرض للقراءة فقط.",
+    icon: MapPinned,
     plannedFeatures: [],
   },
   {
@@ -361,6 +371,7 @@ const DEFAULT_NAV_GROUPS: NavGroupDef[] = [
       "home",
       "academy",
       "schools",
+      "branches",
       "school-branding",
       "branch-dashboard",
       "branch-users",

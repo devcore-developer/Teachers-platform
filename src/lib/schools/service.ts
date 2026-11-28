@@ -294,6 +294,50 @@ export async function listBranchManagersOfSchool(schoolId: string) {
   });
 }
 
+/**
+ * Multi-branch — the READ-ONLY branch register of ONE school for the
+ * school manager's "الفروع" module. The schoolId ALWAYS comes from the
+ * server-side session (never from a client payload), so a manager can
+ * never see another school's branches. Each row carries its assigned
+ * branch manager (nullable) and its LIVE active-teacher count (derived
+ * through User.branchId at read time — never stored, never fabricated).
+ */
+export async function listBranchesOfSchool(schoolId: string) {
+  const [branches, teacherCounts] = await Promise.all([
+    db.branch.findMany({
+      where: { schoolId },
+      orderBy: [{ isActive: "desc" }, { createdAt: "asc" }],
+      include: { branchManager: { select: { id: true, name: true } } },
+    }),
+    db.user.groupBy({
+      by: ["branchId"],
+      where: {
+        schoolId,
+        role: "TEACHER",
+        isActive: true,
+        branchId: { not: null },
+      },
+      _count: { _all: true },
+    }),
+  ]);
+
+  const teachersByBranch = new Map(
+    teacherCounts.map((row) => [row.branchId, row._count._all])
+  );
+
+  return branches.map((branch) => ({
+    id: branch.id,
+    nameAr: branch.nameAr,
+    nameEn: branch.nameEn,
+    stagesCsv: branch.stagesCsv,
+    gendersCsv: branch.gendersCsv,
+    branchManagerId: branch.branchManagerId,
+    branchManagerName: branch.branchManager?.name ?? null,
+    isActive: branch.isActive,
+    teachersCount: teachersByBranch.get(branch.id) ?? 0,
+  }));
+}
+
 /* ----------------------------- Branches --------------------------- */
 
 /**

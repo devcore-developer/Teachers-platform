@@ -138,8 +138,17 @@ const NAV_ROLES: Record<string, Role[]> = {
     "EDUCATIONAL_SUPERVISOR",
     "TEACHER",
   ],
-  // Platform + school administration
-  schools: ["SUPER_ADMIN", "DEVELOPMENT_OFFICE_MANAGER", "SCHOOL_MANAGER"],
+  // Platform + school administration. SCHOOL_MANAGER deliberately NOT
+  // listed: the platform-wide schools directory is out of its scope —
+  // the manager may only view its OWN school — so the module is hidden
+  // from its navigation AND the /schools page guard rejects the role
+  // server-side. Its replacement is the dedicated "branches" module:
+  // a read-only register of the branches of the manager's own school.
+  schools: ["SUPER_ADMIN", "DEVELOPMENT_OFFICE_MANAGER"],
+  // SCHOOL_MANAGER replacement for the schools directory — the branches
+  // OF ITS OWN SCHOOL only, read-only (server page re-checks the role
+  // + schoolId; a cross-school id can never enter the query).
+  branches: ["SCHOOL_MANAGER"],
   // Multi-school branding — school identity management (logo/name/colors)
   "school-branding": ["SUPER_ADMIN", "DEVELOPMENT_OFFICE_MANAGER", "SCHOOL_MANAGER"],
   // Phase 4 — user directory (school-scoped for office/school managers)

@@ -25,11 +25,14 @@ function relativeTime(date: Date): string {
   if (minutes < 60) return `قبل ${minutes} دقيقة`;
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return `قبل ${hours} ساعة`;
-  const days = Math.floor(hours / 30);
+  const days = Math.floor(hours / 24);
   if (days < 30) return `قبل ${days} يوم`;
   return date.toLocaleDateString("ar-SA");
 }
 
+// Accepts the incoming Request per the Next.js route-handler contract
+// (the handler itself never reads it) — declaring the parameter is what
+// lets tests call GET(new Request(...)) without a TS2554 arity error.
 export async function GET(_request: Request) {
   const user = await getCurrentUser();
   if (!user) {

@@ -615,14 +615,27 @@ export async function enrollSupervisorTeachers(
     return fail("اختر معلمًا واحدًا على الأقل", "VALIDATION_ERROR");
   }
   const scoped = new Set((await listSupervisorTeachers(ctx)).map((row) => row.id));
-  const valid = teacherIds.filter((id) => scoped.has(id));
+  const valid = [...new Set(teacherIds)].filter((id) => scoped.has(id));
   if (valid.length === 0) {
     return fail("المعلمون المحددون خارج نطاقك — العملية مرفوضة", "FORBIDDEN");
   }
 
+  // Pre-filter ALREADY-enrolled teachers instead of relying on
+  // createMany({ skipDuplicates }): the SQLite harness provider rejects
+  // the flag outright (its type is `never`), and the explicit pre-filter
+  // keeps identical semantics on PostgreSQL (@@unique([courseId, userId])).
+  const existing = await db.courseEnrollment.findMany({
+    where: { courseId, userId: { in: valid } },
+    select: { userId: true },
+  });
+  const enrolledIds = new Set(existing.map((row) => row.userId));
+  const fresh = valid.filter((id) => !enrolledIds.has(id));
+  if (fresh.length === 0) {
+    return { ok: true, data: { enrolled: 0 } };
+  }
+
   const result = await db.courseEnrollment.createMany({
-    data: valid.map((userId) => ({ courseId, userId, status: "ACTIVE" })),
-    skipDuplicates: true,
+    data: fresh.map((userId) => ({ courseId, userId, status: "ACTIVE" })),
   });
   return { ok: true, data: { enrolled: result.count } };
 }

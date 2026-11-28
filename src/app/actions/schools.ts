@@ -3,7 +3,6 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
-import { deleteSchool, type SchoolDeletionSummary } from "@/lib/schools/delete";
 import {
   createBranch,
   createSchool,
@@ -14,6 +13,10 @@ import {
   updateSchool,
   type SchoolWithBranchCount,
 } from "@/lib/schools/service";
+import {
+  deleteSchool,
+  type SchoolDeletionSummary,
+} from "@/lib/schools/delete";
 import type { ServiceResult } from "@/lib/validation/schools";
 
 /* ------------------------------------------------------------------ */
@@ -72,7 +75,7 @@ export async function updateSchoolAction(
   return result;
 }
 
-/** Activate/deactivate a school (non-destructive toggle). */
+/** Activate/deactivate a school (deletion is intentionally not offered). */
 export async function setSchoolActiveAction(
   schoolId: string,
   isActive: boolean
@@ -163,23 +166,16 @@ export async function setBranchManagerAction(
   return result;
 }
 
-/* ---------------- Permanent deletion (destructive) ---------------- */
-
 /**
- * PERMANENTLY delete ONE school with ALL of its dependent data
- * (accounts, courses, exams, assignments, certificates, surveys,
- * follow-ups, archives, storage files). SUPER_ADMIN-only — the role is
- * re-verified server-side inside the service (requireAdminContext);
- * the dialog's typed-name confirmation is a client-side guard only.
- * Thin wrapper: every rule lives in src/lib/schools/delete.ts.
+ * Delete ONE school — platform-owner action. A thin wrapper: all
+ * authorization (requireAdminContext + the SUPER_ADMIN-only fence) and
+ * the cascade live inside deleteSchool; the actor NEVER comes from the
+ * client. The confirmation dialog awaits it with the school id alone.
  */
 export async function deleteSchoolAction(
   schoolId: string
 ): Promise<ServiceResult<SchoolDeletionSummary>> {
   const result = await deleteSchool(schoolId);
-  if (result.ok) {
-    revalidatePath("/schools");
-    revalidatePath("/");
-  }
+  if (result.ok) revalidateSchoolPaths(schoolId);
   return result;
 }
