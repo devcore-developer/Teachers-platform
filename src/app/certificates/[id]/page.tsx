@@ -10,9 +10,9 @@
  *
  * Print flow (طباعة / حفظ PDF): the browser print dialog with a
  * dedicated print layout — everything outside the sheet is removed
- * from the print flow (display:none cascade, not the old
- * visibility:hidden trick that reserved layout space and produced a
- * second blank page), the sheet fills exactly one A4 landscape page.
+ * from the print flow (display:none cascade), so the sheet fills
+ * exactly one A4 landscape page. The sheet itself (ManaraCertificate)
+ * carries its own print rules; this page only strips the app shell.
  * A dedicated bare print route (/certificates/<id>/print) also exists
  * for a guaranteed one-page output.
  */
@@ -34,7 +34,7 @@ import {
   EffectiveStatusBadge,
   formatIssueDate,
 } from "@/app/certificates/ui";
-import { CertificateSheet } from "@/app/certificates/certificate-sheet";
+import { ManaraCertificate } from "@/components/certificates/manara-certificate";
 import { PrintButton } from "@/app/certificates/print-button";
 import { RevokeForm } from "@/app/certificates/revoke-form";
 
@@ -119,13 +119,13 @@ export default async function CertificateViewPage({
 
       {/* printable sheet — the ONLY element kept in the print flow */}
       <section id="certificate-print-section">
-        <CertificateSheet view={view} qrDataUrl={qr} verifyUrl={verifyUrl} />
+        <ManaraCertificate view={view} qrDataUrl={qr} verifyUrl={verifyUrl} />
       </section>
 
       {/* dedicated print stylesheet — scoped to this page. Removes the
           shell and every non-sheet block from the print flow entirely
-          (display, NOT visibility — hidden-but-displayed elements still
-          reserve layout height and used to spawn a second page). */}
+          (display, NOT visibility). The sheet component owns its own
+          print sizing rules; nothing here targets it. */}
       <style>{`
         @media print {
           html, body {
@@ -147,43 +147,6 @@ export default async function CertificateViewPage({
           /* shell wrappers may carry min-height:100vh — that alone
              re-creates a second page in print; collapse them. */
           body > div, body > div > div { min-height: 0 !important; height: auto !important; }
-          #certificate-print-area {
-            width: 280mm !important;
-            max-width: 280mm !important;
-            height: 193mm !important;
-            overflow: hidden !important;
-            box-shadow: none !important;
-            border-radius: 0 !important;
-            margin: 0 !important;
-          }
-          #certificate-print-area > .cert-frame-outer,
-          #certificate-print-area > .cert-frame-outer > .cert-frame-gold {
-            height: 100% !important;
-          }
-          .cert-frame-inner {
-            height: 100% !important;
-            padding: 10px 26px 8px !important;
-            display: flex !important;
-            flex-direction: column !important;
-          }
-          .cert-head { padding-bottom: 8px !important; gap: 10px !important; }
-          .cert-head img, .cert-head .cert-logo-fallback { height: 42px !important; width: 42px !important; }
-          .cert-title { font-size: 30px !important; line-height: 1.25 !important; }
-          .cert-subtitle-en { margin-top: 2px !important; }
-          .cert-grant { margin-top: 10px !important; }
-          .cert-name-box { margin-top: 5px !important; padding-top: 5px !important; padding-bottom: 5px !important; }
-          .cert-name { font-size: 31px !important; line-height: 1.3 !important; }
-          /* balance: free vertical space splits evenly between the
-             statement block, the info strip and the bottom rail */
-          .cert-statement { margin-top: auto !important; padding-top: 8px !important; }
-          .cert-desc { margin-top: 3px !important; }
-          .cert-info-grid { margin-top: auto !important; }
-          .cert-bottom { margin-top: auto !important; padding-top: 10px !important; }
-          .cert-sign-line { margin-top: 6px !important; }
-          .cert-qr { height: 64px !important; width: 64px !important; }
-          .cert-seal { height: 86px !important; width: 86px !important; }
-          .cert-seal img, .cert-seal > div:last-child { height: 32px !important; width: 32px !important; }
-          .cert-footline { margin-top: 6px !important; }
         }
         @page { size: A4 landscape; margin: 8mm; }
       `}</style>
