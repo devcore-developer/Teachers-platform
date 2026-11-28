@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useFormStatus } from "react-dom";
-import { CheckCircle2, MailWarning, UserPlus } from "lucide-react";
+import { CheckCircle2, UserPlus } from "lucide-react";
 
 import {
   createStaffAccountAction,
@@ -27,9 +27,9 @@ import { CREATABLE_ROLES_BY_ACTOR } from "@/lib/validation/users";
 /* Staff account creation (school-scoped). The role select offers ONLY  */
 /* the roles the CURRENT actor may create (the client-safe mirror of    */
 /* the service matrix) — SUPER_ADMIN is not an option anywhere in the   */
-/* UI, and the service re-forces this server-side. New accounts are     */
-/* NOT pre-verified: a verification email is sent through the existing  */
-/* flow and the honest emailSent state is displayed.                    */
+/* UI, and the service re-forces this server-side. Immediate activation:*/
+/* the account is created VERIFIED — it signs in right away with the    */
+/* admin-issued email + initial password (no confirmation email step).  */
 /* ------------------------------------------------------------------ */
 
 interface StaffCreateFormProps {
@@ -47,7 +47,7 @@ function CreateSubmitButton() {
   return (
     <Button type="submit" disabled={pending} size="sm">
       <UserPlus className="size-4" aria-hidden="true" />
-      {pending ? "جارٍ الإنشاء…" : "إنشاء الحساب وإرسال رابط التأكيد"}
+      {pending ? "جارٍ الإنشاء…" : "إنشاء الحساب"}
     </Button>
   );
 }
@@ -73,7 +73,7 @@ export function StaffCreateForm({
   return (
     <SectionCard
       title="إنشاء حساب جديد"
-      description="الأدوار المتاحة لك وفق صلاحيتك — يُنشأ الحساب غير موثّق ويُرسل له رابط تأكيد البريد عبر مسار التحقق المعتمد."
+      description="الأدوار المتاحة لك وفق صلاحيتك — يُنشأ الحساب موثّقًا وجاهزًا للدخول فورًا بالبريد وكلمة المرور الأولية."
     >
       <form action={formAction} className="space-y-4" noValidate>
         {state?.message && (
@@ -81,12 +81,7 @@ export function StaffCreateForm({
             variant={state.ok ? "default" : "destructive"}
             role={state.ok ? "status" : "alert"}
           >
-            {state.ok && state.emailSent === true && (
-              <CheckCircle2 className="size-4 text-success" aria-hidden="true" />
-            )}
-            {state.ok && state.emailSent === false && (
-              <MailWarning className="size-4 text-warning" aria-hidden="true" />
-            )}
+            {state.ok && <CheckCircle2 className="size-4 text-success" aria-hidden="true" />}
             <AlertDescription>{state.message}</AlertDescription>
           </Alert>
         )}

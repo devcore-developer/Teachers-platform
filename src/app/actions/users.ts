@@ -1,6 +1,5 @@
 "use server";
 
-import { headers } from "next/headers";
 import { revalidatePath } from "next/cache";
 
 import { requireAdminContext } from "@/lib/auth/dev-admin";
@@ -13,6 +12,7 @@ import {
   setSupervisorBranches,
   updateUserProfileByAdmin,
   updateOwnProfile,
+  verifyUserEmailByAdmin,
 } from "@/lib/users/directory";
 import { setAccountActive } from "@/lib/users/service";
 
@@ -27,15 +27,6 @@ export interface UserFormState {
   ok: boolean;
   message?: string;
   fieldErrors?: Record<string, string>;
-  emailSent?: boolean;
-}
-
-/** Derive the absolute app base URL from request headers. */
-async function appBaseUrl(): Promise<string> {
-  const h = await headers();
-  const host = h.get("x-forwarded-host") ?? h.get("host") ?? "localhost:3000";
-  const proto = h.get("x-forwarded-proto") ?? "http";
-  return `${proto}://${host}`;
 }
 
 function refreshUserPaths(userId?: string) {
@@ -70,18 +61,14 @@ export async function createStaffAccountAction(
       branchId: formValue(formData, "branchId"),
       schoolId: formValue(formData, "schoolId"),
     },
-    ctx,
-    { appBaseUrl: await appBaseUrl() }
+    ctx
   );
 
   if (result.ok) {
     refreshUserPaths(result.data.id);
     return {
       ok: true,
-      emailSent: result.data.emailSent,
-      message: result.data.emailSent
-        ? `تم إنشاء حساب ${result.data.name} — أُرسل رابط تأكيد البريد إلى ${result.data.email}`
-        : `تم إنشاء حساب ${result.data.name}، لكن تعذر إرسال بريد التأكيد الآن — شارك رابط التحقق لاحقًا أو أعد الإرسال عند توفر المزود`,
+      message: `تم إنشاء حساب ${result.data.name} — موثّق وجاهز للدخول فورًا بالبريد ${result.data.email} وكلمة المرور`,
     };
   }
 
@@ -89,6 +76,28 @@ export async function createStaffAccountAction(
     ok: false,
     message: result.message,
     fieldErrors: result.fieldErrors,
+  };
+}
+
+/* ------------------------ Email confirmation ----------------------- */
+
+/**
+ * Confirm an existing account's email (rows created before the
+ * immediate-activation policy that stayed "بانتظار التأكيد"). The
+ * service re-checks role, school scope and SUPER_ADMIN protection.
+ */
+export async function verifyUserEmailAction(
+  userId: string
+): Promise<UserFormState> {
+  const ctx = await requireAdminContext();
+
+  const result = await verifyUserEmailByAdmin(userId, ctx);
+  if (result.ok) refreshUserPaths(userId);
+  return {
+    ok: result.ok,
+    message: result.ok
+      ? "تم توثيق بريد الحساب — الحساب جاهز للدخول"
+      : result.message,
   };
 }
 

@@ -17,6 +17,7 @@ import { PageHeader } from "@/components/layout/page-header";
 import { SectionCard } from "@/components/platform/section-card";
 import { StatusBadge } from "@/components/platform/status-badge";
 import { UserStatusToggle } from "@/components/users/user-status-toggle";
+import { EmailVerifyButton } from "@/components/users/email-verify-button";
 import {
   DeputyScopeForm,
   ProfileEditForm,
@@ -141,6 +142,11 @@ export default async function UserDetailPage({
                     )}
                   </StatusBadge>
                 </span>
+                {/* Legacy rows created before the immediate-activation
+                    policy: one-click confirmation (server-fenced). */}
+                {!user.isVerified && !isSuperAdminTarget && (
+                  <EmailVerifyButton userId={user.id} userName={user.name} />
+                )}
               </span>
             </div>
             <InfoRow

@@ -2,7 +2,7 @@ import { Prisma } from "@prisma/client";
 
 import type { AdminContext, ItCoordinatorContext } from "@/lib/auth/dev-admin";
 import { hashPassword } from "@/lib/auth/password";
-import { issueEmailVerificationToken, issuePasswordResetToken } from "@/lib/auth/one-time-tokens";
+import { issuePasswordResetToken } from "@/lib/auth/one-time-tokens";
 import {
   buildPasswordResetEmail,
   buildVerificationEmail,
@@ -376,7 +376,6 @@ export interface StaffAccountOutcome {
   name: string;
   email: string;
   role: string;
-  emailSent: boolean;
 }
 
 /**
@@ -397,16 +396,17 @@ export interface StaffAccountOutcome {
  * Create a school staff account. The role comes from the schema
  * whitelist that EXCLUDES SUPER_ADMIN, the per-actor matrix above is
  * enforced here, the school is forced from the actor's context
- * (school-scoped admins) or validated explicitly (super admin), and the
- * account is NEVER pre-verified: the existing email-verification flow
- * is reused (an invite email with a single-use expiring token). A
- * failed provider is reported honestly via emailSent: false — the
- * account is NOT marked verified.
+ * (school-scoped admins) or validated explicitly (super admin).
+ *
+ * Immediate-activation policy (same as registerTeacher and
+ * createOfficeManager): the account is created VERIFIED and ready to
+ * sign in with the admin-issued credentials — no confirmation email,
+ * no pending state. The admin vouches for the account at creation, so
+ * a mailbox ceremony would only leave rows stuck at "بانتظار التأكيد".
  */
 export async function createStaffAccount(
   raw: unknown,
-  actor: AdminContext,
-  deps: { appBaseUrl: string; mailer?: MailSender }
+  actor: AdminContext
 ): Promise<UsersServiceResult<StaffAccountOutcome>> {
   const gate = adminActorError(actor);
   if (gate) return gate;
@@ -518,7 +518,7 @@ export async function createStaffAccount(
           schoolId,
           branchId,
           isActive: true,
-          emailVerifiedAt: null, // never silently verified
+          emailVerifiedAt: new Date(), // immediate activation — admin-issued credentials
         },
       });
       if (input.role === "BRANCH_MANAGER" && branchId) {
@@ -530,18 +530,6 @@ export async function createStaffAccount(
       return created;
     });
 
-    // Reuse the existing verification pipeline (single-use expiring
-    // token; hash-at-rest; tokens never logged).
-    const rawToken = await issueEmailVerificationToken(user.id);
-    const mailer = deps.mailer ?? defaultMailSender;
-    const sent = await mailer({
-      to: user.email,
-      ...buildVerificationEmail(
-        user.name,
-        `${deps.appBaseUrl.replace(/\/$/, "")}/api/auth/verify-email?token=${encodeURIComponent(rawToken)}`
-      ),
-    });
-
     return {
       ok: true,
       data: {
@@ -549,7 +537,6 @@ export async function createStaffAccount(
         name: user.name,
         email: user.email,
         role: user.role,
-        emailSent: sent.ok,
       },
     };
   } catch (error) {
@@ -568,6 +555,64 @@ export async function createStaffAccount(
     }
     return { ok: false, message: "حدث خطأ غير متوقع — حاول مرة أخرى" };
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* Email confirmation (administrative, legacy rows)                     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Administrative email confirmation for accounts created BEFORE the
+ * immediate-activation policy (emailVerifiedAt null — e.g. staff rows
+ * that were left waiting for a confirmation email that never arrived).
+ * The admin vouches for the mailbox exactly like they vouch for the
+ * initial password at creation. Same fences as every admin mutation:
+ * the role gate, the school scope, and SUPER_ADMIN rows stay protected.
+ * Idempotent: confirming an already-verified account is a no-op ok.
+ */
+export async function verifyUserEmailByAdmin(
+  userId: string,
+  actor: AdminContext
+): Promise<UsersServiceResult<{ id: string; name: string }>> {
+  const gate = adminActorError(actor);
+  if (gate) return gate;
+
+  const target = await db.user.findUnique({
+    where: { id: userId },
+    select: {
+      id: true,
+      name: true,
+      role: true,
+      schoolId: true,
+      emailVerifiedAt: true,
+    },
+  });
+  if (!target) {
+    return { ok: false, message: "الحساب غير موجود", code: "NOT_FOUND" };
+  }
+  if (target.role === "SUPER_ADMIN") {
+    return {
+      ok: false,
+      message: "حسابات مدير المنصة محمية — لا تُدار من هذه الواجهة",
+      code: "FORBIDDEN",
+    };
+  }
+  if (isSchoolScopedAdmin(actor) && target.schoolId !== actor.schoolId) {
+    return {
+      ok: false,
+      message: "هذا الحساب خارج نطاق مدرستك — العملية مرفوضة",
+      code: "FORBIDDEN",
+    };
+  }
+
+  if (target.emailVerifiedAt) {
+    return { ok: true, data: { id: target.id, name: target.name } };
+  }
+  await db.user.update({
+    where: { id: target.id },
+    data: { emailVerifiedAt: new Date() },
+  });
+  return { ok: true, data: { id: target.id, name: target.name } };
 }
 
 /* ------------------------------------------------------------------ */

@@ -247,10 +247,11 @@ export async function authenticateCredentials(
   }
 
   // Immediate-activation policy: email verification is no longer a
-  // login requirement. Self-registered teachers created BEFORE this
-  // change (emailVerifiedAt null) are healed transparently here on
-  // their first successful sign-in — no admin action needed.
-  if (user.role === "TEACHER" && !user.emailVerifiedAt) {
+  // login requirement. Accounts created BEFORE this policy (ANY role,
+  // emailVerifiedAt null — e.g. early staff/BRANCH_MANAGER rows) are
+  // healed transparently here on their first successful sign-in — no
+  // admin action needed.
+  if (!user.emailVerifiedAt) {
     await db.user.update({
       where: { id: user.id },
       data: { emailVerifiedAt: new Date() },
