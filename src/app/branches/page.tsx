@@ -6,7 +6,11 @@ import { SectionCard } from "@/components/platform/section-card";
 import { StatusBadge } from "@/components/platform/status-badge";
 import { EmptyState } from "@/components/platform/empty-state";
 import { requireUser } from "@/lib/auth/session";
-import { listBranchesOfSchool } from "@/lib/schools/service";
+import {
+  listBranchesOfSchool,
+  listBranchManagersOfSchool,
+} from "@/lib/schools/service";
+import { AddBranchDialog } from "@/components/schools/add-branch-dialog";
 import {
   branchGenderLabel,
   branchStageLabel,
@@ -33,8 +37,12 @@ function BranchesError() {
 
 /**
  * "الفروع" — the SCHOOL_MANAGER's replacement for the platform-wide
- * schools directory: a read-only register of the branches of the
- * manager's OWN school. Server-checked twice:
+ * schools directory: the register of the branches of the manager's
+ * OWN school, plus an "إضافة فرع جديد" header action that opens a
+ * dialog and persists through the SAME createBranch server action the
+ * platform admin uses (validation + tenant fence re-run on the server
+ * for every submit — the manager can never reach another school).
+ * Server-checked twice:
  *   1. the role guard below (navigation is never the boundary);
  *   2. the query itself is fenced to viewer.schoolId — which comes
  *      from the session, never from a client payload — so a manager
@@ -69,6 +77,18 @@ export default async function BranchesPage() {
     );
   }
 
+  // The branch-manager picklist for the add-branch dialog — the ACTIVE
+  // BRANCH_MANAGER accounts of the manager's OWN school (session id, so
+  // the list itself is school-scoped). A load failure degrades to an
+  // empty picklist (the dialog then shows the "no manager accounts"
+  // hint); the page itself still renders.
+  let managers: Awaited<ReturnType<typeof listBranchManagersOfSchool>> = [];
+  try {
+    managers = await listBranchManagersOfSchool(viewer.schoolId);
+  } catch (error) {
+    console.error("[branches] failed to load branch-manager accounts", error);
+  }
+
   const activeCount = branches.filter((branch) => branch.isActive).length;
   const teachersCount = branches.reduce(
     (sum, branch) => sum + branch.teachersCount,
@@ -79,8 +99,11 @@ export default async function BranchesPage() {
     <div>
       <PageHeader
         title="الفروع"
-        description="فروع مدرستك ومراحلها التعليمية ومديروها وعدد معلمي كل فرع — عرض للقراءة فقط داخل نطاق مدرستك."
+        description="فروع مدرستك ومراحلها التعليمية ومديروها وعدد معلمي كل فرع — أضف فرعًا جديدًا مباشرة داخل نطاق مدرستك."
         breadcrumbs={[{ label: "الفروع" }]}
+        actions={
+          <AddBranchDialog schoolId={viewer.schoolId} managers={managers} />
+        }
         meta={
           <>
             <span className="inline-flex items-center gap-1.5 rounded-full bg-card px-3 py-1 text-xs font-semibold text-muted-foreground ring-1 ring-border">
@@ -104,7 +127,10 @@ export default async function BranchesPage() {
           <EmptyState
             icon={MapPinned}
             title="لا توجد فروع مسجلة لمدرستك بعد"
-            description="عند إضافة فروع لمدرستك ستظهر هنا بمراحلها التعليمية ومديريها وعدد معلمي كل فرع."
+            description="أضف أول فرع لمدرستك وحدّد مراحله التعليمية وتصنيفه (بنين/بنات) ومديره، وستظهر بياناته كاملة هنا."
+            action={
+              <AddBranchDialog schoolId={viewer.schoolId} managers={managers} />
+            }
           />
         </div>
       ) : (

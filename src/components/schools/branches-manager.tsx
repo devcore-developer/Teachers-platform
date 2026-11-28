@@ -76,7 +76,8 @@ const emptyForm: BranchFormValues = {
   isActive: true,
 };
 
-function toggleValue(list: string[], value: string): string[] {
+/** Toggle a classification key in a checked list (shared form helper). */
+export function toggleValue(list: string[], value: string): string[] {
   return list.includes(value)
     ? list.filter((item) => item !== value)
     : [...list, value];
@@ -87,9 +88,10 @@ function toggleValue(list: string[], value: string): string[] {
  * every option is an independent toggle so any combination is valid
  * (e.g. ابتدائي+متوسط+ثانوي+بنين). Selected chips fill with the platform
  * blue and show a check; unselected chips stay outline (clear visual
- * distinction, blue brand identity, RTL-native).
+ * distinction, blue brand identity, RTL-native). Exported for reuse by
+ * the school-manager "الفروع" add-branch dialog.
  */
-function ClassificationChecklist({
+export function ClassificationChecklist({
   legend,
   hint,
   options,

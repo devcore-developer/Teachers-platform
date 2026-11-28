@@ -31,6 +31,10 @@ import type { ServiceResult } from "@/lib/validation/schools";
 function revalidateSchoolPaths(schoolId?: string) {
   revalidatePath("/");
   revalidatePath("/schools");
+  // The school manager's branches register lives on its own route —
+  // every school/branch mutation refreshes it too, so the list and the
+  // header statistics (فروع / نشط / معلمون) update immediately.
+  revalidatePath("/branches");
   if (schoolId) revalidatePath(`/schools/${schoolId}`);
 }
 
