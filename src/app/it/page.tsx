@@ -25,8 +25,8 @@ export default async function ItPage() {
   const counters = [
     { label: "معلمون نشطون", value: stats.teachersActive },
     { label: "مشرفون نشطون", value: stats.supervisorsActive },
-    { label: "معلمون مسندون", value: stats.assignedActive },
-    { label: "بدون إسناد", value: stats.unassignedActive },
+    { label: "إسناد كامل (فرع + مشرف)", value: Math.max(0, stats.teachersActive - stats.awaitingAssignment) },
+    { label: "بانتظار الإسناد", value: stats.awaitingAssignment },
   ];
 
   return (
@@ -44,12 +44,13 @@ export default async function ItPage() {
             <StatusBadge tone="info" withDot={false}>
               {stats.teachersActive} معلمًا نشطًا
             </StatusBadge>
-            <StatusBadge tone="success" withDot={false}>
-              {stats.assignedActive} مسند
-            </StatusBadge>
-            {stats.unassignedActive > 0 && (
+            {stats.awaitingAssignment > 0 ? (
               <StatusBadge tone="warning" withDot={false}>
-                {stats.unassignedActive} بدون إسناد
+                {stats.awaitingAssignment} بانتظار الإسناد
+              </StatusBadge>
+            ) : (
+              <StatusBadge tone="success" withDot={false}>
+                كل المعلمين مكتملو الإسناد
               </StatusBadge>
             )}
           </>
@@ -78,10 +79,11 @@ export default async function ItPage() {
           <span className="mb-3 flex size-10 items-center justify-center rounded-xl bg-brand-50 text-brand-700">
             <UserCheck className="size-5" aria-hidden="true" />
           </span>
-          <p className="font-extrabold">إسناد المعلمين إلى المشرفين</p>
+          <p className="font-extrabold">إسناد المعلمين (الفرع والمشرف)</p>
           <p className="mt-1 text-sm text-muted-foreground">
-            بحث وتصفية داخل معلمي مدرستك، إسناد فوري أو نقل أو إزالة — كل عملية
-            تتحقق من انتماء الطرفين لمدرستك على الخادم.
+            للمعلّم المسجّل ذاتيًا: اختر فرعه ومشرفه التربوي معًا واحفظ
+            بضغطة واحدة — تتحقق العملية من انتماء المعلم والفرع والمشرف لمدرستك
+            على الخادم، ويُشتق مدير الفرع تلقائيًا من الفرع المُسند.
           </p>
           <span className="mt-3 inline-block text-xs font-bold text-brand-600 group-hover:text-brand-700">
             فتح مساحة الإسناد ←

@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 
+import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth/session";
 
 /* ------------------------------------------------------------------ */
@@ -109,36 +110,6 @@ export function schoolScopeError(
 }
 
 /* ------------------------------------------------------------------ */
-/* Platform-only enforcement                                            */
-/* ------------------------------------------------------------------ */
-
-/**
- * Platform-owner enforcement for service-layer writes that belong to
- * SUPER_ADMIN alone. Returns a ServiceResult-shaped rejection for any
- * other actor; null means "allowed".
- *
- * Used by the Schools & Branches management services (school and branch
- * mutations): that whole module is a platform-owner surface now — the
- * sidebar entry is restricted to SUPER_ADMIN, the /schools pages are
- * server-guarded, and the branch mutations re-check the role HERE on
- * every call, so a forged payload from a school-level account can never
- * reach a branch row. This is deliberately DISTINCT from
- * schoolScopeError, which keeps guarding school-scoped capabilities
- * (registration links and friends) for the office/school managers.
- */
-export function platformOnlyError(
-  ctx: AdminContext
-): { ok: false; message: string; code: "FORBIDDEN" } | null {
-  if (ctx.role === "SUPER_ADMIN") return null;
-  return {
-    ok: false,
-    message:
-      "إدارة المدارس والفروع متاحة لمدير المنصة فقط — العملية مرفوضة",
-    code: "FORBIDDEN",
-  };
-}
-
-/* ------------------------------------------------------------------ */
 /* IT_COORDINATOR context — deliberately narrow                         */
 /* ------------------------------------------------------------------ */
 
@@ -171,6 +142,56 @@ export async function requireItCoordinatorContext(): Promise<ItCoordinatorContex
       role: "IT_COORDINATOR",
       schoolId: user.schoolId,
     };
+  }
+
+  redirect("/forbidden");
+}
+
+/* ------------------------------------------------------------------ */
+/* BRANCH_MANAGER context — deliberately branch-scoped                  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The branch manager context carries ONLY what its branch surfaces
+ * need: identity + own school + own branch. It is a separate type on
+ * purpose — it never satisfies `AdminContext`, so no school-admin page
+ * or service can accidentally accept it. The branch binding comes from
+ * the DB session (User.branchId), never from the client, and is
+ * re-validated against the school on every resolution.
+ */
+export interface BranchManagerContext {
+  id: string;
+  name: string;
+  role: "BRANCH_MANAGER";
+  schoolId: string;
+  branchId: string;
+}
+
+/**
+ * Resolve the signed-in branch manager or redirect:
+ *   - unauthenticated                                -> /login
+ *   - any other role                                 -> /forbidden
+ *   - BRANCH_MANAGER without a school or branch
+ *     (assignment pending / data anomaly)            -> /forbidden
+ *   - branchId pointing outside the manager's school -> /forbidden
+ */
+export async function requireBranchManagerContext(): Promise<BranchManagerContext> {
+  const user = await requireUser();
+
+  if (user.role === "BRANCH_MANAGER" && user.schoolId && user.branchId) {
+    const branch = await db.branch.findUnique({
+      where: { id: user.branchId },
+      select: { schoolId: true },
+    });
+    if (branch && branch.schoolId === user.schoolId) {
+      return {
+        id: user.id,
+        name: user.name,
+        role: "BRANCH_MANAGER",
+        schoolId: user.schoolId,
+        branchId: user.branchId,
+      };
+    }
   }
 
   redirect("/forbidden");

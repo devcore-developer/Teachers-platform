@@ -1,0 +1,2708 @@
+﻿===== FILE: src\lib\registration-links\service.ts =====
+import { randomBytes } from "node:crypto";
+
+import { db } from "@/lib/db";
+import { hashToken } from "@/lib/auth/one-time-tokens";
+import type { AdminContext } from "@/lib/auth/dev-admin";
+import { schoolScopeError } from "@/lib/auth/dev-admin";
+import { getActiveSchoolBrandingById, getActiveSchoolBrandingBySlug, type ResolvedBranding } from "@/lib/branding";
+import {
+  registrationLinkCreateSchema,
+  registrationLinkRevokeSchema,
+  zodUsersFieldErrors,
+  type RegistrationLinkServiceResult,
+} from "@/lib/validation/registration-links";
+
+/* ------------------------------------------------------------------ */
+/* School-specific teacher self-registration links.                     */
+/*                                                                      */
+/* Security contract:                                                   */
+/*   - The URL carries a 256-bit CSPRNG raw token; the database stores  */
+/*     ONLY its SHA-256 hash (same hash-at-rest policy as the email     */
+/*     verification / password reset tokens).                           */
+/*   - Exactly ONE active link per school: create/regenerate runs in a  */
+/*     transaction that deactivates every previous active link.         */
+/*   - Revocation is permanent for that link; previously registered     */
+/*     teachers keep their accounts untouched.                          */
+/*   - Tenant scope: office/school managers are structurally confined   */
+/*     to their own school (schoolId from the session, never from the   */
+/*     client); SUPER_ADMIN may target any school explicitly.           */
+/*   - Registration resolves the school from the token SERVER-SIDE —    */
+/*     a client-supplied school id is never trusted.                    */
+/*   - The raw token is shown exactly once (at creation) and is never   */
+/*     logged; a lost link is recovered by generating a new one.        */
+/* ------------------------------------------------------------------ */
+
+function generateRawLinkToken(): string {
+  return randomBytes(32).toString("base64url");
+}
+
+/** Absolute registration URL for a raw token (no trailing slashes). */
+export function registrationLinkUrl(appBaseUrl: string, rawToken: string): string {
+  return `${appBaseUrl.replace(/\/$/, "")}/register/${encodeURIComponent(rawToken)}`;
+}
+
+/* ------------------------------------------------------------------ */
+/* Create / revoke                                                      */
+/* ------------------------------------------------------------------ */
+
+export interface CreatedRegistrationLink {
+  id: string;
+  /** The raw token — returned ONCE, only from this creation result. */
+  rawToken: string;
+  expiresAt: Date | null;
+}
+
+/**
+ * Generate a new registration link for the managed school. Any previous
+ * ACTIVE link of the school is deactivated atomically (regeneration
+ * semantics), so at most one link can accept registrations at a time.
+ */
+export async function createRegistrationLink(
+  ctx: AdminContext,
+  raw: unknown
+): Promise<RegistrationLinkServiceResult<CreatedRegistrationLink>> {
+  const parsed = registrationLinkCreateSchema.safeParse(raw);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message: "تحقق من البيانات المدخلة ثم أعد المحاولة",
+      fieldErrors: zodUsersFieldErrors(parsed.error),
+      code: "VALIDATION_ERROR",
+    };
+  }
+  const input = parsed.data;
+
+  // Tenant resolution — school managers/office managers are pinned to
+  // their own school; only the platform owner picks a target school.
+  const schoolId =
+    ctx.role === "SUPER_ADMIN" ? input.schoolId : ctx.schoolId;
+  if (!schoolId) {
+    return {
+      ok: false,
+      message: "اختر المدرسة التي سيُنشأ لها رابط التسجيل",
+      fieldErrors: { schoolId: "يجب اختيار المدرسة" },
+      code: "VALIDATION_ERROR",
+    };
+  }
+  const scope = schoolScopeError(ctx, schoolId);
+  if (scope) return scope;
+
+  const school = await db.school.findUnique({ where: { id: schoolId } });
+  if (!school) {
+    return { ok: false, message: "المدرسة المختارة غير موجودة", code: "NOT_FOUND" };
+  }
+  if (!school.isActive) {
+    return {
+      ok: false,
+      message: "المدرسة غير مفعّلة حاليًا — لا يمكن إنشاء روابط تسجيل لها",
+      code: "FORBIDDEN",
+    };
+  }
+
+  const expiresAt = input.expiresInDays
+    ? new Date(Date.now() + input.expiresInDays * 24 * 60 * 60 * 1000)
+    : null;
+
+  const rawToken = generateRawLinkToken();
+  const link = await db.$transaction(async (tx) => {
+    // «One active link per school» — revoke previous actives first.
+    await tx.registrationLink.updateMany({
+      where: { schoolId, isActive: true },
+      data: { isActive: false, revokedAt: new Date() },
+    });
+    return tx.registrationLink.create({
+      data: {
+        schoolId,
+        tokenHash: hashToken(rawToken),
+        isActive: true,
+        expiresAt,
+        createdBy: ctx.id,
+      },
+      select: { id: true, expiresAt: true },
+    });
+  });
+
+  return {
+    ok: true,
+    data: { id: link.id, rawToken, expiresAt: link.expiresAt },
+  };
+}
+
+/**
+ * Revoke a registration link permanently. Only links of the managed
+ * school are reachable — any other id is indistinguishable from a
+ * non-existent one (no cross-school probing).
+ */
+export async function revokeRegistrationLink(
+  ctx: AdminContext,
+  raw: unknown
+): Promise<RegistrationLinkServiceResult<{ linkId: string }>> {
+  const parsed = registrationLinkRevokeSchema.safeParse(raw);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message: "تحقق من البيانات المدخلة ثم أعد المحاولة",
+      fieldErrors: zodUsersFieldErrors(parsed.error),
+      code: "VALIDATION_ERROR",
+    };
+  }
+
+  const schoolId = ctx.role === "SUPER_ADMIN" ? null : ctx.schoolId;
+  const link = await db.registrationLink.findUnique({
+    where: { id: parsed.data.linkId },
+    select: { id: true, schoolId: true, isActive: true },
+  });
+  if (!link || (schoolId && link.schoolId !== schoolId)) {
+    return {
+      ok: false,
+      message: "رابط التسجيل غير موجود ضمن نطاق مدرستك",
+      code: "NOT_FOUND",
+    };
+  }
+  if (ctx.role === "SUPER_ADMIN") {
+    const scope = schoolScopeError(ctx, link.schoolId);
+    if (scope) return scope;
+  }
+  if (!link.isActive) {
+    return { ok: true, data: { linkId: link.id } }; // idempotent no-op
+  }
+
+  await db.registrationLink.update({
+    where: { id: link.id },
+    data: { isActive: false, revokedAt: new Date() },
+  });
+
+  return { ok: true, data: { linkId: link.id } };
+}
+
+/* ------------------------------------------------------------------ */
+/* Read models                                                          */
+/* ------------------------------------------------------------------ */
+
+export interface RegistrationLinkRow {
+  id: string;
+  isActive: boolean;
+  createdAt: Date;
+  expiresAt: Date | null;
+  revokedAt: Date | null;
+  createdByName: string | null;
+  /** Teachers created through this link (derived — single source). */
+  registrationsCount: number;
+  /** Most recent registration through this link. */
+  lastRegistrationAt: Date | null;
+}
+
+export interface RegistrationLinksView {
+  schoolId: string;
+  schoolName: string;
+  schoolIsActive: boolean;
+  hasActiveLink: boolean;
+  links: RegistrationLinkRow[];
+}
+
+/**
+ * Link history + derived stats for the managed school. The school id
+ * comes from the session context (or an explicit SUPER_ADMIN target
+ * re-checked by schoolScopeError) — never from the client.
+ */
+export async function listRegistrationLinks(
+  ctx: AdminContext,
+  targetSchoolId: string
+): Promise<RegistrationLinkServiceResult<RegistrationLinksView>> {
+  const scope = schoolScopeError(ctx, targetSchoolId);
+  if (scope) return scope;
+
+  const school = await db.school.findUnique({
+    where: { id: targetSchoolId },
+    select: { id: true, nameAr: true, isActive: true },
+  });
+  if (!school) {
+    return { ok: false, message: "المدرسة غير موجودة", code: "NOT_FOUND" };
+  }
+
+  const links = await db.registrationLink.findMany({
+    where: { schoolId: school.id },
+    orderBy: { createdAt: "desc" },
+  });
+
+  // createdBy is a plain id column (audit); resolve names in one query.
+  const creatorIds = [...new Set(links.map((l) => l.createdBy))];
+  const creators = creatorIds.length
+    ? await db.user.findMany({
+        where: { id: { in: creatorIds } },
+        select: { id: true, name: true },
+      })
+    : [];
+  const creatorName = new Map(creators.map((u) => [u.id, u.name]));
+
+  // Derived per-link stats — one grouped query over users.
+  const linkIds = links?.map((l) => l.id) ?? [];
+  const grouped = linkIds.length
+    ? await db.user.groupBy({
+        by: ["registrationLinkId"],
+        where: {
+          role: "TEACHER",
+          registrationLinkId: { in: linkIds },
+        },
+        _count: { _all: true },
+        _max: { createdAt: true },
+      })
+    : [];
+  const statsByLink = new Map(
+    grouped.map((g) => [
+      g.registrationLinkId as string,
+      { count: g._count._all, last: g._max.createdAt },
+    ])
+  );
+
+  const rows: RegistrationLinkRow[] = links.map((link) => ({
+    id: link.id,
+    isActive: link.isActive,
+    createdAt: link.createdAt,
+    expiresAt: link.expiresAt,
+    revokedAt: link.revokedAt,
+    createdByName: creatorName.get(link.createdBy) ?? null,
+    registrationsCount: statsByLink.get(link.id)?.count ?? 0,
+    lastRegistrationAt: statsByLink.get(link.id)?.last ?? null,
+  }));
+
+  return {
+    ok: true,
+    data: {
+      schoolId: school.id,
+      schoolName: school.nameAr,
+      schoolIsActive: school.isActive,
+      hasActiveLink: rows.some((r) => r.isActive),
+      links: rows,
+    },
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Token resolution (public side)                                       */
+/* ------------------------------------------------------------------ */
+
+export type RegistrationTokenStatus =
+  | "valid"
+  | "invalid"
+  | "revoked"
+  | "expired";
+
+export interface RegistrationSchoolProfile {
+  id: string;
+  nameAr: string;
+  nameEn: string | null;
+  slug: string;
+  logoUrl: string | null;
+  brandColor: string;
+  brandTagline: string | null;
+}
+
+export interface RegistrationTokenContext {
+  status: "valid";
+  linkId: string;
+  expiresAt: Date | null;
+  school: RegistrationSchoolProfile;
+  /** Active branches of the registration school (home-branch picker). */
+  branches: { id: string; nameAr: string }[];
+}
+
+export type RegistrationTokenResolution =
+  | RegistrationTokenContext
+  | { status: Exclude<RegistrationTokenStatus, "valid"> };
+
+/**
+ * Resolve a raw registration token SERVER-SIDE. The school association
+ * comes exclusively from the link record — a tampered request can never
+ * register into another school.
+ */
+export async function resolveRegistrationToken(
+  rawToken: string
+): Promise<RegistrationTokenResolution> {
+  const token = (rawToken ?? "").trim();
+  if (!token || token.length > 128) return { status: "invalid" };
+
+  const link = await db.registrationLink.findUnique({
+    where: { tokenHash: hashToken(token) },
+    include: {
+      school: {
+        select: {
+          id: true,
+          nameAr: true,
+          nameEn: true,
+          slug: true,
+          logoUrl: true,
+          brandColor: true,
+          brandTagline: true,
+          isActive: true,
+          branches: {
+            where: { isActive: true },
+            select: { id: true, nameAr: true },
+            orderBy: { createdAt: "asc" },
+          },
+        },
+      },
+    },
+  });
+
+  if (!link) return { status: "invalid" };
+  if (!link.isActive || !link.school.isActive) return { status: "revoked" };
+  if (link.expiresAt && link.expiresAt.getTime() <= Date.now()) {
+    return { status: "expired" };
+  }
+
+  return {
+    status: "valid",
+    linkId: link.id,
+    expiresAt: link.expiresAt,
+    school: {
+      id: link.school.id,
+      nameAr: link.school.nameAr,
+      nameEn: link.school.nameEn,
+      slug: link.school.slug,
+      logoUrl: link.school.logoUrl,
+      brandColor: link.school.brandColor,
+      brandTagline: link.school.brandTagline,
+    },
+    branches: link.school.branches,
+  };
+}
+
+/**
+ * /register/{param} entry resolution — the single route accepts the
+ * token format; a legacy school-slug param resolves to a friendly
+ * "registration runs through your school's dedicated link" screen
+ * (the raw token is never recoverable from its hash, so a slug can never
+ * mint a live link — managers generate/share the token URL instead).
+ */
+export type RegisterEntryResolution =
+  | { kind: "token"; resolution: RegistrationTokenResolution }
+  | { kind: "school_closed" }
+  | { kind: "invalid" };
+
+export async function resolveRegisterEntry(
+  rawParam: string
+): Promise<RegisterEntryResolution> {
+  const param = (rawParam ?? "").trim();
+  if (!param) return { kind: "invalid" };
+
+  const byToken = await resolveRegistrationToken(param);
+  if (byToken.status !== "invalid") {
+    return { kind: "token", resolution: byToken };
+  }
+
+  const school = await db.school.findUnique({
+    where: { slug: param },
+    select: { isActive: true },
+  });
+  if (school && school.isActive) return { kind: "school_closed" };
+  return { kind: "invalid" };
+}
+
+/* ------------------------------------------------------------------ */
+/* Branding + school-level statistics                                   */
+/* ------------------------------------------------------------------ */
+
+/** Branding for the register gate — token or legacy slug resolution. */
+export async function resolveRegisterBranding(
+  rawParam: string
+): Promise<ResolvedBranding> {
+  const param = (rawParam ?? "").trim();
+  const byToken = await db.registrationLink.findUnique({
+    where: { tokenHash: hashToken(param) },
+    select: { schoolId: true },
+  });
+  if (byToken) return getActiveSchoolBrandingById(byToken.schoolId);
+  return getActiveSchoolBrandingBySlug(param);
+}
+
+export interface RegistrationStats {
+  /** All TEACHER accounts of the scope (any state). */
+  totalTeachers: number;
+  /** Accounts created through self-registration links. */
+  viaLinks: number;
+  /** Registered, email not yet verified (cannot sign in yet). */
+  awaitingVerification: number;
+  /** Verified but no Educational Supervisor assigned yet. */
+  verifiedUnassigned: number;
+  /** Currently assigned to a supervisor (active teachers). */
+  assigned: number;
+}
+
+export async function getSchoolRegistrationStats(
+  schoolId: string
+): Promise<RegistrationStats> {
+  const [totalTeachers, viaLinks, awaitingVerification, assigned] =
+    await Promise.all([
+      db.user.count({ where: { schoolId, role: "TEACHER" } }),
+      db.user.count({
+        where: { schoolId, role: "TEACHER", registrationLinkId: { not: null } },
+      }),
+      db.user.count({
+        where: {
+          schoolId,
+          role: "TEACHER",
+          isActive: true,
+          emailVerifiedAt: null,
+        },
+      }),
+      db.teacherSupervisorAssignment.count({
+        where: { schoolId, teacher: { isActive: true } },
+      }),
+    ]);
+
+  // Verified-but-unassigned: verified ACTIVE teachers without a current
+  // supervisor row. Computed as a direct query to stay exact when
+  // unassigned inactive teachers exist.
+  const verifiedUnassigned = await db.user.count({
+    where: {
+      schoolId,
+      role: "TEACHER",
+      isActive: true,
+      emailVerifiedAt: { not: null },
+      teacherSupervision: { is: null },
+    },
+  });
+
+  return {
+    totalTeachers,
+    viaLinks,
+    awaitingVerification,
+    verifiedUnassigned,
+    assigned,
+  };
+}
+
+===== FILE: prisma\schema.prisma =====
+// Manara — data model (production: PostgreSQL on Neon).
+//
+// The schema was designed database-agnostic from day one: no native
+// enums (canonical English string keys validated with Zod on every
+// write), JSON payloads kept in text columns, cuid() string primary
+// keys, no autoincrement integers — so the PostgreSQL cutover required
+// NO model changes, only the datasource provider below.
+//
+// Connection layout (Neon):
+//   DATABASE_URL          pooled connection string (…-pooler…, with
+//                         pgbouncer=true) — used by the application at
+//                         runtime (Next.js server / serverless).
+//   DIRECT_DATABASE_URL   direct (non-pooled) connection string — used
+//                         ONLY by Prisma Migrate (migrate deploy /
+//                         migrate diff), because DDL must never run
+//                         through PgBouncer transaction pooling.
+// Local development uses the same two variables; see .env.example.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_DATABASE_URL")
+}
+
+/**
+ * A school tenant. Each school carries its own identity (names, slug,
+ * logo, brand color) and owns a set of branches. Schools are never
+ * hard-deleted once related records exist — they are deactivated.
+ */
+model School {
+  id                  String   @id @default(cuid())
+  /// Arabic school name (primary, required).
+  nameAr              String
+  /// Optional English school name.
+  nameEn              String?
+  /// Unique URL-friendly identifier used in routes and in the
+  /// school-specific teacher registration link (/register/{slug}).
+  slug                String   @unique
+  /// Logo reference. Stores a URL — never inline image bytes.
+  logoUrl             String?
+  /// Primary brand color as #RRGGBB. Defaults to the platform blue.
+  brandColor          String   @default("#1D5BD6")
+  /// Multi-school branding (Batch 3) — supporting palette. Every field
+  /// is optional: null means "derive a harmonious value from the
+  /// primary color" so old schools keep rendering without migration.
+  brandColorSecondary String?
+  /// Accent color for highlights/charts (#RRGGBB or null).
+  brandColorAccent    String?
+  /// Supporting (sidebar/deep surfaces) color (#RRGGBB or null).
+  brandColorNeutral   String?
+  /// Optional school tagline rendered under the school name.
+  brandTagline        String?
+  isActive            Boolean  @default(true)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  branches              Branch[]
+  users                 User[]
+  supervisorAssignments SupervisorAssignment[]
+  deputyGrants          DeputyGrant[]
+
+  teacherSupervisorAssignments TeacherSupervisorAssignment[]
+  /**
+   * School-specific teacher self-registration links (token-based).
+   */
+  registrationLinks            RegistrationLink[]
+
+  trainingPrograms TrainingProgram[]
+  academyCourses   Course[]
+
+  /**
+   * Phase 6 — assessments owned by this school (null-school = platform).
+   */
+  assessments   Assessment[]
+  /**
+   * Phase 7 — assignments are ALWAYS school-owned.
+   */
+  assignments   Assignment[]
+  /**
+   * Phase 8 — certificates are ALWAYS school-owned (never platform).
+   */
+  certificates  Certificate[]
+  /**
+   * Phase 9 — surveys and follow-ups are ALWAYS school-owned.
+   */
+  surveys       Survey[]
+  followUps     FollowUp[]
+  archiveEvents ArchiveEvent[]
+
+  @@map("schools")
+}
+
+/**
+ * A branch belonging to exactly one school. Educational stage is stored
+ * as a canonical key ("primary" | "intermediate" | "secondary") and
+ * validated with Zod on every write — SQLite has no native enum type.
+ * Duplicate branch names inside the same school are prevented by a
+ * unique constraint on the normalized name (nameNorm: trimmed, collapsed
+ * whitespace, lowercased) — see src/lib/validation/schools.ts.
+ */
+model Branch {
+  id        String   @id @default(cuid())
+  schoolId  String
+  nameAr    String
+  nameEn    String?
+  /// Normalized Arabic/English name for in-school uniqueness (see above).
+  nameNorm  String
+  stage     String
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+
+  users                 User[]
+  supervisorAssignments SupervisorAssignment[]
+  deputyGrants          DeputyGrant[]
+
+  /// Branch names must be unique within the same school (normalized).
+  @@unique([schoolId, nameNorm])
+  @@index([schoolId])
+  @@map("branches")
+}
+
+/**
+ * A platform or school user. Roles are stored as canonical English keys
+ * ("SUPER_ADMIN" | "DEVELOPMENT_OFFICE_MANAGER" | "EDUCATIONAL_DEPUTY" |
+ * "EDUCATIONAL_SUPERVISOR" | "TEACHER") and validated with Zod on every
+ * write — SQLite has no native enum type. Role-specific authorization
+ * lives centrally in src/lib/auth (never scattered across call-sites).
+ * SUPER_ADMIN is a platform-level actor: schoolId stays null.
+ * Email is stored normalized (trimmed, lowercased) and unique at the DB
+ * level as the final duplicate-prevention guarantee.
+ * tokenVersion is bumped on security-sensitive changes (password reset,
+ * logout-everywhere): session JWTs embed it and older sessions become
+ * invalid immediately — no server-side session table needed.
+ */
+model User {
+  id                String    @id @default(cuid())
+  name              String
+  /// Normalized email address (trimmed + lowercased) — unique.
+  email             String    @unique
+  /// bcrypt hash — plaintext passwords are never stored or logged.
+  passwordHash      String
+  role              String
+  /**
+   * Owning school tenant. Null for SUPER_ADMIN (platform-level).
+   */
+  schoolId          String?
+  /**
+   * Home branch for branch-scoped roles (e.g. a teacher's branch).
+   */
+  branchId          String?
+  isActive          Boolean   @default(true)
+  /// Null until the email-verification flow completes (teachers).
+  emailVerifiedAt   DateTime?
+  /// Set on every successful credential sign-in (server-side only).
+  /// Null means the account has never signed in — displayed honestly.
+  lastLoginAt       DateTime?
+  /// Batch 2 — professional growth classification (canonical T0..T5).
+  growthLevel       String    @default("T0")
+  /// Batch 2 — professional record fields (HTML: المرحلة / التخصص).
+  stage             String?
+  subject           String?
+  /// Batch 2 — audit anchor for administrative password resets.
+  passwordUpdatedAt DateTime?
+  tokenVersion      Int       @default(0)
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  school School? @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  branch Branch? @relation(fields: [branchId], references: [id], onDelete: SetNull)
+
+  supervisorAssignments SupervisorAssignment[] @relation("SupervisorUser")
+  deputyGrants          DeputyGrant[]          @relation("DeputyUser")
+
+  /// Set when the account was created through a school self-registration
+  /// link (/register/{token}) — the durable registration-source anchor
+  /// used for per-link and per-school statistics. Null for provisioned
+  /// and imported accounts.
+  registrationLinkId String?
+  registrationLink   RegistrationLink? @relation(fields: [registrationLinkId], references: [id], onDelete: SetNull)
+
+  verificationTokens  EmailVerificationToken[]
+  passwordResetTokens PasswordResetToken[]
+
+  /**
+   * This user's CURRENT supervisor (null = none) — one row per teacher.
+   */
+  teacherSupervision TeacherSupervisorAssignment?  @relation("TeacherSupervisionTeacher")
+  /**
+   * Teachers explicitly assigned to this supervisor.
+   */
+  supervisedTeachers TeacherSupervisorAssignment[] @relation("TeacherSupervisionSupervisor")
+
+  /**
+   * Phase 5 — training academy authorship & participation.
+   */
+  createdPrograms     TrainingProgram[]  @relation("ProgramCreator")
+  createdCourses      Course[]           @relation("CourseCreator")
+  instructedCourses   Course[]           @relation("CourseInstructor")
+  uploadedAttachments Attachment[]       @relation("AttachmentUploader")
+  enrollments         CourseEnrollment[] @relation("Enrollments")
+
+  /**
+   * Phase 6 — assessment authorship, attempts and manual reviews.
+   */
+  createdAssessments         Assessment[]                  @relation("AssessmentCreator")
+  assessmentAttempts         AssessmentAttempt[]           @relation("AttemptOwner")
+  reviewedAttempts           AssessmentAttempt[]           @relation("AttemptReviewer")
+  /**
+   * Phase 7 — assignments, submissions and review audit.
+   */
+  createdAssignments         Assignment[]                  @relation("CreatedAssignments")
+  assignmentSubmissions      AssignmentSubmission[]        @relation("AssignmentSubmissions")
+  reviewedSubmissions        AssignmentSubmission[]        @relation("ReviewedSubmissions")
+  /**
+   * Phase 8 — certificate ownership, issuance/revocation audit.
+   */
+  certificates               Certificate[]                 @relation("CertificateOwner")
+  issuedCertificates         Certificate[]                 @relation("CertificateIssuer")
+  revokedCertificates        Certificate[]                 @relation("CertificateRevoker")
+  certificateEvents          CertificateEvent[]            @relation("CertificateEventActor")
+  /**
+   * Phase 9 — survey authorship, responses and audit.
+   */
+  ownedSurveys               Survey[]                      @relation("SurveyOwner")
+  surveyResponses            SurveyResponse[]              @relation("SurveyRespondent")
+  surveyEventActor           SurveyEvent[]                 @relation("SurveyEventActor")
+  /**
+   * Phase 9 — follow-up responsibilities and audit.
+   */
+  followUpsAsTeacher         FollowUp[]                    @relation("FollowUpTeacher")
+  followUpsAsSupervisor      FollowUp[]                    @relation("FollowUpSupervisor")
+  followUpsAsCreator         FollowUp[]                    @relation("FollowUpCreator")
+  followUpEventActor         FollowUpEvent[]               @relation("FollowUpEventActor")
+  /**
+   * Phase 10 — archive operations audit.
+   */
+  archivedFollowUps          FollowUp[]                    @relation("FollowUpArchiver")
+  archiveEventActor          ArchiveEvent[]                @relation("ArchiveEventActor")
+  /**
+   * Phase 11 — in-app notifications, preferences and email audit.
+   */
+  notifications              Notification[]                @relation("NotificationOwner")
+  notificationPreference     NotificationPreference?
+  emailDeliveries            EmailDelivery[]               @relation("EmailDeliveryOwner")
+  /**
+   * Batch 2 — growth history, messages, archives and deputy mapping.
+   */
+  growthEvents               GrowthEvent[]                 @relation("GrowthEventUser")
+  growthEventActor           GrowthEvent[]                 @relation("GrowthEventActor")
+  messagesSent               TeacherMessage[]              @relation("MessageSender")
+  messagesReceived           TeacherMessage[]              @relation("MessageRecipient")
+  trainingArchives           TrainingArchive[]             @relation("TrainingArchiveActor")
+  deputyAssignments          TeacherSupervisorAssignment[] @relation("TeacherSupervisionDeputy")
+  /**
+   * IT assignment audit — coordinator/admin who wrote the assignment.
+   */
+  assignedSupervisionChanges TeacherSupervisorAssignment[] @relation("TeacherSupervisionAssignedBy")
+  /**
+   * Batch 1 — learning progress, completions and course comments.
+   */
+  lessonProgress             CourseLessonProgress[]        @relation("LessonProgressOwner")
+  watchStates                LessonWatchState[]            @relation("LessonWatchOwner")
+  courseCompletions          CourseCompletion[]            @relation("CourseCompletionOwner")
+  courseComments             CourseComment[]               @relation("CourseCommentAuthor")
+  certifiedCompletions       CourseCompletion[]            @relation("CourseCompletionCertifier")
+
+  @@index([schoolId])
+  @@index([role])
+  @@index([registrationLinkId])
+  @@map("users")
+}
+
+/**
+ * Explicit supervisor → branch assignment inside one school. Supervisors
+ * may only see teachers of their assigned branches — this table is the
+ * single source of that boundary (checked server-side everywhere).
+ */
+model SupervisorAssignment {
+  id           String   @id @default(cuid())
+  supervisorId String
+  schoolId     String
+  branchId     String
+  createdAt    DateTime @default(now())
+
+  supervisor User   @relation("SupervisorUser", fields: [supervisorId], references: [id], onDelete: Cascade)
+  school     School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  branch     Branch @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@unique([supervisorId, branchId])
+  @@index([supervisorId])
+  @@map("supervisor_assignments")
+}
+
+/**
+ * Explicit read-only authorization for an EDUCATIONAL_DEPUTY over a
+ * school (branchId null) or a single branch. Deputies never get write
+ * access through this grant — it only widens what they may read.
+ */
+model DeputyGrant {
+  id        String   @id @default(cuid())
+  userId    String
+  schoolId  String
+  /// Null = the grant covers the whole school.
+  branchId  String?
+  createdAt DateTime @default(now())
+
+  user   User    @relation("DeputyUser", fields: [userId], references: [id], onDelete: Cascade)
+  school School  @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  branch Branch? @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("deputy_grants")
+}
+
+/**
+ * Explicit teacher -> supervisor assignment inside ONE school.
+ * A teacher has at most ONE current supervisor (@@unique on teacherId),
+ * so "changing the supervisor" is a single-row replace: the former
+ * supervisor loses access automatically unless ANOTHER valid grant
+ * (e.g. a branch assignment) still covers the teacher. Visibility is
+ * the union of explicit assignments and branch-derived coverage —
+ * always confined to the supervisor's own school (service layer).
+ */
+model TeacherSupervisorAssignment {
+  id           String   @id @default(cuid())
+  /// Unique per teacher: one current supervisor at a time.
+  teacherId    String   @unique
+  supervisorId String
+  /// Batch 2 — the educational deputy responsible for this teacher
+  /// (HTML: الوكيل التعليمي). Optional — nullable.
+  deputyId     String?
+  /// Denormalized from teacher.schoolId — enforced equal on write.
+  schoolId     String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  teacher    User   @relation("TeacherSupervisionTeacher", fields: [teacherId], references: [id], onDelete: Cascade)
+  supervisor User   @relation("TeacherSupervisionSupervisor", fields: [supervisorId], references: [id], onDelete: Cascade)
+  deputy     User?  @relation("TeacherSupervisionDeputy", fields: [deputyId], references: [id], onDelete: SetNull)
+  school     School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+
+  /// Audit anchor — the IT coordinator / admin who performed this
+  /// assignment (null for legacy/imported rows; never null for writes
+  /// through the IT workspace).
+  assignedById String?
+  assignedBy   User?   @relation("TeacherSupervisionAssignedBy", fields: [assignedById], references: [id], onDelete: SetNull)
+
+  @@index([supervisorId])
+  @@index([deputyId])
+  @@index([assignedById])
+  @@index([schoolId])
+  @@map("teacher_supervisor_assignments")
+}
+
+/**
+ * A school-specific teacher self-registration link. The manager-facing
+ * URL carries the RAW token (/register/{token}); the database stores
+ * only its SHA-256 hash (same hash-at-rest policy as the one-time
+ * tokens), so a database leak cannot mint registrations.
+ * Exactly ONE active link per school is enforced by the service layer
+ * (create/regenerate run in a transaction that deactivates the rest).
+ * Revocation is permanent for that link; previously registered teachers
+ * are never affected. Per-link statistics derive from User.
+ * registrationLinkId — no duplicated counters.
+ */
+model RegistrationLink {
+  id        String    @id @default(cuid())
+  schoolId  String
+  tokenHash String    @unique
+  /// Revocation flag — false rejects every new registration attempt.
+  isActive  Boolean   @default(true)
+  /// Optional expiry (null = valid until revoked).
+  expiresAt DateTime?
+  revokedAt DateTime?
+  /// Audit — the manager who generated the link.
+  createdBy String
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  school School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  users  User[]
+
+  @@index([schoolId])
+  @@map("registration_links")
+}
+
+/**
+ * Single-use, expiring email-verification token. The raw token lives
+ * only inside the emailed URL; the database stores its SHA-256 hash so
+ * a database leak cannot be replayed against the public endpoint.
+ */
+model EmailVerificationToken {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("email_verification_tokens")
+}
+
+/**
+ * Single-use, expiring password-reset token (same hash-at-rest policy).
+ * Consuming a reset token bumps the user's tokenVersion, invalidating
+ * every existing session immediately.
+ */
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("password_reset_tokens")
+}
+
+/**
+ * ------------------------------------------------------------------
+ */
+/**
+ * Phase 5 — training academy
+ */
+/**
+ */
+/**
+ * Tenancy: schoolId null means PLATFORM-WIDE (shared with every
+ */
+/**
+ * school). Only SUPER_ADMIN may create/manage platform-wide records —
+ */
+/**
+ * enforced in the service layer, never trusted from the client.
+ */
+/**
+ * SQLite has no native enums: status/type/category columns are
+ */
+/**
+ * canonical English keys validated with Zod on every write.
+ */
+/**
+ * ------------------------------------------------------------------
+ */
+
+/**
+ * A training program grouping related courses. DRAFT -> PUBLISHED ->
+ * ARCHIVED lifecycle; programs are never hard-deleted once courses
+ * reference them (archiving preserves history).
+ */
+model TrainingProgram {
+  id                String   @id @default(cuid())
+  /// Owning school tenant. Null = platform-wide (SUPER_ADMIN only).
+  schoolId          String?
+  nameAr            String
+  nameEn            String?
+  /// Normalized name for duplicate prevention within the same scope.
+  nameNorm          String
+  descriptionAr     String
+  descriptionEn     String?
+  /// Cover image attachment (optional).
+  coverAttachmentId String?  @unique
+  /// Canonical category key — validated against src/config/training.ts.
+  category          String
+  /// DRAFT | PUBLISHED | ARCHIVED — validated with Zod on write.
+  status            String   @default("DRAFT")
+  createdById       String
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  school    School?     @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  createdBy User        @relation("ProgramCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  cover     Attachment? @relation("ProgramCover", fields: [coverAttachmentId], references: [id], onDelete: SetNull)
+
+  courses      Course[]
+  assignments  Assignment[]
+  attachments  Attachment[]  @relation("ProgramFiles")
+  /**
+   * Phase 8 — certificates issued for completing this program.
+   */
+  certificates Certificate[]
+  /**
+   * Phase 9 — impact surveys and follow-ups linked to this program.
+   */
+  surveys      Survey[]
+  followUps    FollowUp[]
+
+  @@index([schoolId])
+  @@index([status])
+  @@map("training_programs")
+}
+
+/**
+ * A training course inside (optionally) a program. Content is built
+ * from ordered sections and lessons; publishing is a server-validated
+ * workflow that requires at least one section and one lesson.
+ */
+model Course {
+  id                        String    @id @default(cuid())
+  /// Optional parent program.
+  programId                 String?
+  /// Owning school tenant. Null = platform-wide (SUPER_ADMIN only).
+  schoolId                  String?
+  titleAr                   String
+  titleEn                   String?
+  descriptionAr             String
+  descriptionEn             String?
+  /// Cover image attachment (optional).
+  coverAttachmentId         String?   @unique
+  /// Canonical category key — validated against src/config/training.ts.
+  category                  String
+  /// BEGINNER | INTERMEDIATE | ADVANCED — optional difficulty level.
+  level                     String?
+  /// Estimated effort in hours (display only).
+  estimatedHours            Int?
+  /// Unified creation page — canonical delivery type:
+  /// VIRTUAL_LIVE | RECORDED | IN_PERSON | OTHER.
+  /// Null = legacy course created before the unified page (no badge).
+  trainingType              String?
+  /// Unified creation page — subcategory label (Arabic, validated
+  /// against the fixed list in src/lib/supervision/training.ts).
+  /// Null = not configured.
+  subcategory               String?
+  /// Unified creation page — scheduled training date (null = unscheduled).
+  scheduledAt               DateTime?
+  /// Zoom / Google Meet link for live trainings (https, server-validated).
+  meetingUrl                String?
+  /// YouTube link accompanying the training (https YouTube host,
+  /// server-validated). Displayed to enrolled teachers on the hub.
+  youtubeUrl                String?
+  /// Supervisor's message / instructions to teachers — rendered on the
+  /// learning hub above the lessons (null = none).
+  supervisorInstructionsAr  String?
+  /// Mandatory-learning policy: sequential lesson unlocking (on by default).
+  requireSequentialLessons  Boolean   @default(true)
+  /// Watched-percentage threshold (50..100) that completes a VIDEO lesson.
+  lessonCompletionThreshold Int       @default(95)
+  /// Instructor / responsible user (optional, must belong to the
+  /// course's school when set — service-layer enforced).
+  instructorId              String?
+  /// DRAFT | PUBLISHED | ARCHIVED — validated with Zod on write.
+  status                    String    @default("DRAFT")
+  /// Set on the first successful publish; kept while archived.
+  publishedAt               DateTime?
+  createdById               String
+  createdAt                 DateTime  @default(now())
+  updatedAt                 DateTime  @updatedAt
+
+  program    TrainingProgram? @relation(fields: [programId], references: [id], onDelete: SetNull)
+  school     School?          @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  instructor User?            @relation("CourseInstructor", fields: [instructorId], references: [id], onDelete: SetNull)
+  createdBy  User             @relation("CourseCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  cover      Attachment?      @relation("CourseCover", fields: [coverAttachmentId], references: [id], onDelete: SetNull)
+
+  watchStates    LessonWatchState[]
+  sections       CourseSection[]
+  attachments    Attachment[]           @relation("CourseFiles")
+  enrollments    CourseEnrollment[]
+  /**
+   * Batch 1 — learning progress, completions and course comments.
+   */
+  lessonProgress CourseLessonProgress[]
+  completions    CourseCompletion[]
+  comments       CourseComment[]
+  assignments    Assignment[]
+  /**
+   * Phase 6 — assessments bound to this course (optional binding).
+   */
+  assessments    Assessment[]
+  /**
+   * Phase 8 — certificates issued for completing this course.
+   */
+  certificates   Certificate[]
+  /**
+   * Phase 9 — impact surveys and follow-ups linked to this course.
+   */
+  surveys        Survey[]
+  followUps      FollowUp[]
+
+  @@index([schoolId])
+  @@index([status])
+  @@index([programId])
+  @@map("courses")
+}
+
+/**
+ * An ordered section (module) inside one course. Ordering is a plain
+ * integer maintained by the service layer (swap-based moves inside a
+ * transaction) — SQLite + Prisma cannot defer unique constraints, so
+ * no DB-level unique on orderIndex.
+ */
+model CourseSection {
+  id          String   @id @default(cuid())
+  courseId    String
+  titleAr     String
+  description String?
+  orderIndex  Int
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  course      Course         @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  lessons     CourseLesson[]
+  /**
+   * Phase 7 — assignments linked to this section.
+   */
+  assignments Assignment[]
+  /**
+   * Phase 9 — surveys linked to lessons of this section (no direct link).
+   */
+
+  @@index([courseId])
+  @@map("course_sections")
+}
+
+/**
+ * A lesson inside one section. Types:
+ * TEXT          — plain-text body rendered safely (never HTML)
+ * VIDEO         — uploaded video file (Attachment reference)
+ * EXTERNAL_VIDEO — https URL to an allow-listed external host
+ * RESOURCE      — downloadable file (Attachment reference)
+ */
+model CourseLesson {
+  id              String   @id @default(cuid())
+  sectionId       String
+  titleAr         String
+  description     String?
+  /// TEXT | VIDEO | EXTERNAL_VIDEO | RESOURCE — validated with Zod.
+  type            String
+  /// Plain-text body for TEXT lessons (safe rendering, no HTML).
+  content         String?
+  /// External video URL for EXTERNAL_VIDEO lessons (validated https).
+  videoUrl        String?
+  /// Primary media attachment for VIDEO / RESOURCE lessons (one-to-one).
+  attachmentId    String?  @unique
+  orderIndex      Int
+  /// Draft lessons stay invisible to teachers even in published courses.
+  isPublished     Boolean  @default(false)
+  /// Media duration in seconds — captured from the instructor's browser
+  /// when the lesson is saved. Powers the server-validated watch
+  /// threshold; null = unknown (threshold falls back to client metadata).
+  durationSeconds Int?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  watchStates LessonWatchState[]
+  section     CourseSection          @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+  attachment  Attachment?            @relation("LessonPrimaryAttachment", fields: [attachmentId], references: [id], onDelete: SetNull)
+  attachments Attachment[]           @relation("LessonFiles")
+  /**
+   * Batch 1 — per-teacher completion of this lesson.
+   */
+  progress    CourseLessonProgress[]
+  /**
+   * Phase 7 — assignments linked to this lesson.
+   */
+  assignments Assignment[]
+  /**
+   * Phase 9 — surveys linked to this lesson.
+   */
+  surveys     Survey[]
+
+  @@index([sectionId])
+  @@map("course_lessons")
+}
+
+/**
+ * Uploaded file metadata — bytes live in the configured storage
+ * backend (local disk in development; the adapter interface is
+ * provider-agnostic), NEVER in the relational database. Filenames are
+ * display-only: storage keys are generated server-side.
+ */
+model Attachment {
+  id           String   @id @default(cuid())
+  /// Original client filename — display only, never used as a path.
+  originalName String
+  /// Server-generated safe storage key inside the storage backend.
+  storageKey   String   @unique
+  mimeType     String
+  sizeBytes    Int
+  /// Storage backend holding the object:
+  ///   LOCAL — legacy local-disk uploads (pre-R2 history, still served).
+  ///   R2    — Cloudflare R2 object (presigned direct upload).
+  provider     String   @default("LOCAL")
+  /// COVER | RESOURCE — canonical key, validated with Zod.
+  kind         String
+  /// Owning course (required for every attachment).
+  courseId     String?
+  /// Owning lesson for lesson-bound resources (optional).
+  lessonId     String?
+  /// Owning program for program covers (optional).
+  programId    String?
+  uploadedById String
+  createdAt    DateTime @default(now())
+
+  course           Course?          @relation("CourseFiles", fields: [courseId], references: [id], onDelete: Cascade)
+  lesson           CourseLesson?    @relation("LessonFiles", fields: [lessonId], references: [id], onDelete: Cascade)
+  program          TrainingProgram? @relation("ProgramFiles", fields: [programId], references: [id], onDelete: Cascade)
+  /// Reverse links for cover references (no FK — the FK lives on the
+  /// cover owner side).
+  courseCoverFor   Course?          @relation("CourseCover")
+  programCoverFor  TrainingProgram? @relation("ProgramCover")
+  /// Reverse link for the lesson primary-media reference.
+  primaryForLesson CourseLesson?    @relation("LessonPrimaryAttachment")
+  uploadedBy       User             @relation("AttachmentUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
+
+  @@index([courseId])
+  @@index([lessonId])
+  @@index([programId])
+  @@map("attachments")
+}
+
+/**
+ * A teacher's enrollment in one course. Unique (courseId, userId)
+ * prevents duplicates. Completion tracking and lesson analytics are
+ * intentionally deferred to a later phase — enrollment alone never
+ * marks anything completed.
+ */
+model CourseEnrollment {
+  id         String   @id @default(cuid())
+  courseId   String
+  userId     String
+  /// ACTIVE (completion states arrive in a later phase).
+  status     String   @default("ACTIVE")
+  enrolledAt DateTime @default(now())
+
+  course Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  user   User   @relation("Enrollments", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([courseId, userId])
+  @@index([userId])
+  @@map("course_enrollments")
+}
+
+/**
+ * ------------------------------------------------------------------
+ */
+/**
+ * Phase 6 — exam engine, assessments & learning progress
+ */
+/**
+ */
+/**
+ * Tenancy mirrors the training academy: schoolId null means
+ */
+/**
+ * PLATFORM-WIDE (visible to every school); only SUPER_ADMIN may
+ */
+/**
+ * create platform-wide assessments. SQLite has no native enums:
+ */
+/**
+ * status/type columns are canonical English keys validated with Zod
+ */
+/**
+ * on every write (src/lib/validation/assessment.ts).
+ */
+/**
+ */
+/**
+ * SECURITY: the answer key lives ONLY in AssessmentQuestion rows and
+ */
+/**
+ * never crosses the RSC boundary before a submission is finalized —
+ */
+/**
+ * the service layer strips it from every teacher-facing projection.
+ */
+/**
+ * ------------------------------------------------------------------
+ */
+
+/**
+ * An assessment (quiz/exam) optionally bound to one training course.
+ * DRAFT -> PUBLISHED -> ARCHIVED lifecycle, same as programs/courses.
+ * Publishing requires at least one question and a passing score that
+ * fits the total points (service-layer guard on every publish).
+ */
+model Assessment {
+  id               String    @id @default(cuid())
+  /// Owning school tenant. Null = platform-wide (SUPER_ADMIN only).
+  schoolId         String?
+  /// Optional binding to a published training course (same tenant).
+  courseId         String?
+  titleAr          String
+  titleEn          String?
+  instructionsAr   String
+  instructionsEn   String?
+  /// DRAFT | PUBLISHED | ARCHIVED — validated with Zod on write.
+  status           String    @default("DRAFT")
+  /// Points required to pass (validated <= total question points).
+  passingScore     Int
+  /// Unified creation page — the supervisor-chosen PASS PERCENTAGE
+  /// (20..100, default 60). When set, publishing recomputes passingScore
+  /// from it (ceil(maxScore × pct / 100)) so the threshold follows the
+  /// question set. Null = legacy points-based configuration (untouched).
+  passingPercent   Int?
+  /// Time limit in minutes (null = untimed). Server-enforced deadline.
+  timeLimitMinutes Int?
+  /// Maximum attempts per teacher (null = unlimited).
+  attemptLimit     Int?
+  /// Availability window (null bounds = always available).
+  availableFrom    DateTime?
+  availableUntil   DateTime?
+  /// Denormalized sum of question points — recomputed by the service
+  /// layer inside the same transaction as every question mutation.
+  maxScore         Int       @default(0)
+  createdById      String
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  school    School? @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  course    Course? @relation(fields: [courseId], references: [id], onDelete: SetNull)
+  createdBy User    @relation("AssessmentCreator", fields: [createdById], references: [id], onDelete: Restrict)
+
+  questions AssessmentQuestion[]
+  attempts  AssessmentAttempt[]
+
+  @@index([schoolId])
+  @@index([status])
+  @@index([courseId])
+  @@map("assessments")
+}
+
+/**
+ * One question inside an assessment. Options and the correct-answer key
+ * are stored as JSON strings (SQLite has no native JSON type) and are
+ * always written through the Zod-validated service layer:
+ * SINGLE_CHOICE   options + answerKey {optionId}
+ * MULTIPLE_CHOICE options + answerKey {optionIds: [...]}
+ * TRUE_FALSE      no options + answerKey {value: boolean}
+ * SHORT_ANSWER    no auto grading — model answer helps the reviewer;
+ * the attempt lands in NEEDS_REVIEW until reviewed.
+ */
+model AssessmentQuestion {
+  id            String   @id @default(cuid())
+  assessmentId  String
+  /// SINGLE_CHOICE | MULTIPLE_CHOICE | TRUE_FALSE | SHORT_ANSWER
+  type          String
+  textAr        String
+  textEn        String?
+  orderIndex    Int
+  /// Points awarded for a fully correct answer (1..100).
+  points        Int
+  isRequired    Boolean  @default(true)
+  /// JSON [{id, textAr}] — choice types only.
+  optionsJson   String?
+  /// SERVER-ONLY answer key JSON — never serialized to the client
+  /// before the attempt is finalized.
+  answerKeyJson String?
+  /// Optional feedback shown after submission.
+  explanation   String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  assessment Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+
+  @@index([assessmentId])
+  @@map("assessment_questions")
+}
+
+/**
+ * One teacher attempt. Lifecycle:
+ * IN_PROGRESS (answers draft autosaved) -> EXPIRED (deadline passed,
+ * never submitted — no invented grade) -> on submit either
+ * NEEDS_REVIEW (contains short-answer questions) or graded atomically
+ * into PASSED / FAILED. Finalized rows are immutable (service guard).
+ * Concurrency: submission flips the row with a conditional
+ * updateMany(status = IN_PROGRESS) inside a transaction, so double
+ * submissions cannot double-grade; attempt limits are re-checked inside
+ * the start/submit transactions (SQLite serializes writers).
+ */
+model AssessmentAttempt {
+  id               String    @id @default(cuid())
+  assessmentId     String
+  userId           String
+  /// IN_PROGRESS | EXPIRED | NEEDS_REVIEW | PASSED | FAILED
+  status           String    @default("IN_PROGRESS")
+  startedAt        DateTime  @default(now())
+  /// Server-side deadline for timed assessments (startedAt + limit).
+  deadlineAt       DateTime?
+  submittedAt      DateTime?
+  /// JSON [{questionId, choice?/bool?/text?}] — autosaved draft, then
+  /// the graded submission snapshot.
+  answersJson      String?
+  /// Points earned on auto-gradable questions (set at submission).
+  objectiveScore   Int       @default(0)
+  /// Final score after any manual review (null until finalized).
+  earnedScore      Int?
+  /// Snapshot of the graded question set's total points (set at submit).
+  maxScore         Int?
+  /// 0..100 rounded integer (set when finalized).
+  percentage       Int?
+  passed           Boolean?
+  /// Manual review audit (short-answer grading).
+  reviewedById     String?
+  reviewedAt       DateTime?
+  /// JSON [{questionId, points}] — per-question manual review scores
+  /// (audit trail + per-question feedback after review).
+  reviewScoresJson String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  assessment Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  user       User       @relation("AttemptOwner", fields: [userId], references: [id], onDelete: Restrict)
+  reviewedBy User?      @relation("AttemptReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  @@index([assessmentId])
+  @@index([userId])
+  @@index([status])
+  @@map("assessment_attempts")
+}
+
+// ─────────────────────────────────────────────────────────────────
+// Phase 7 — Assignments, teacher submissions and supervision.
+// Assignments are ALWAYS school-owned (schoolId NOT NULL).
+// SQLite has no enums: canonical English string keys are validated
+// with Zod on every write (see src/lib/validation/assignments.ts).
+// ─────────────────────────────────────────────────────────────────
+
+model Assignment {
+  id       String @id @default(cuid())
+  schoolId String
+  school   School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+
+  // Optional content binding — every linked row must belong to the
+  // same school and must not be archived (validated in the service).
+  programId String?
+  program   TrainingProgram? @relation(fields: [programId], references: [id], onDelete: SetNull)
+  courseId  String?
+  course    Course?          @relation(fields: [courseId], references: [id], onDelete: SetNull)
+  sectionId String?
+  section   CourseSection?   @relation(fields: [sectionId], references: [id], onDelete: SetNull)
+  lessonId  String?
+  lesson    CourseLesson?    @relation(fields: [lessonId], references: [id], onDelete: SetNull)
+
+  createdById String
+  createdBy   User   @relation("CreatedAssignments", fields: [createdById], references: [id])
+
+  titleAr       String
+  titleEn       String?
+  descriptionAr String
+  descriptionEn String?
+
+  // DRAFT | PUBLISHED | CLOSED | ARCHIVED (ARCHIVED is terminal)
+  status String @default("DRAFT")
+
+  // Audience targeting — ids validated server-side, always in-school.
+  // ALL_TEACHERS | BRANCHES | TEACHERS
+  audienceMode         String  @default("ALL_TEACHERS")
+  targetTeacherIdsJson String?
+  targetBranchIdsJson  String?
+
+  // Deadlines and late policy. Server-side only; the client is never
+  // trusted for any date decision.
+  dueAt       DateTime
+  publishedAt DateTime?
+  allowLate   Boolean   @default(false)
+  lateUntil   DateTime?
+
+  // Sum of rubric criterion maxPoints — recomputed on every rubric edit.
+  totalPoints Int @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  criteria    AssignmentRubricCriterion[]
+  submissions AssignmentSubmission[]
+  /**
+   * Phase 9 — surveys and follow-ups linked to this assignment.
+   */
+  surveys     Survey[]
+  followUps   FollowUp[]
+
+  @@index([schoolId, status])
+  @@index([dueAt])
+  @@map("assignments")
+}
+
+model AssignmentRubricCriterion {
+  id           String     @id @default(cuid())
+  assignmentId String
+  assignment   Assignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  orderIndex   Int
+  titleAr      String
+  maxPoints    Int
+
+  scores RubricScore[]
+
+  @@unique([assignmentId, orderIndex])
+  @@map("assignment_rubric_criteria")
+}
+
+model AssignmentSubmission {
+  id           String     @id @default(cuid())
+  assignmentId String
+  assignment   Assignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  teacherId    String
+  teacher      User       @relation("AssignmentSubmissions", fields: [teacherId], references: [id])
+  // Denormalized tenant key — every scoping query uses this column.
+  schoolId     String
+
+  // DRAFT | SUBMITTED | UNDER_REVIEW | RETURNED | GRADED
+  status String @default("DRAFT")
+
+  responseText String?
+
+  isLate          Boolean   @default(false)
+  submittedAt     DateTime?
+  lastSubmittedAt DateTime?
+  resubmitCount   Int       @default(0)
+
+  scoreTotal   Int?
+  feedbackText String?
+  reviewedById String?
+  reviewedBy   User?     @relation("ReviewedSubmissions", fields: [reviewedById], references: [id])
+  reviewedAt   DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  files        SubmissionFile[]
+  revisions    SubmissionRevision[]
+  rubricScores RubricScore[]
+
+  @@unique([assignmentId, teacherId])
+  @@index([schoolId, status])
+  @@map("assignment_submissions")
+}
+
+model SubmissionFile {
+  id           String               @id @default(cuid())
+  submissionId String
+  submission   AssignmentSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  // Server-generated key (UUID under dated folders) — never user input.
+  storageKey   String               @unique
+  fileName     String
+  mimeType     String
+  sizeBytes    Int
+  createdAt    DateTime             @default(now())
+
+  @@map("submission_files")
+}
+
+model SubmissionRevision {
+  id            String               @id @default(cuid())
+  submissionId  String
+  submission    AssignmentSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  revisionIndex Int
+  // Snapshot of the PREVIOUS version taken at resubmit time.
+  responseText  String?
+  fileNamesJson String?
+  note          String?
+  createdAt     DateTime             @default(now())
+
+  @@unique([submissionId, revisionIndex])
+  @@map("submission_revisions")
+}
+
+model RubricScore {
+  id           String                    @id @default(cuid())
+  submissionId String
+  submission   AssignmentSubmission      @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  criterionId  String
+  criterion    AssignmentRubricCriterion @relation(fields: [criterionId], references: [id], onDelete: Cascade)
+  points       Int
+  createdAt    DateTime                  @default(now())
+  updatedAt    DateTime                  @updatedAt
+
+  @@unique([submissionId, criterionId])
+  @@map("rubric_scores")
+}
+
+// ─────────────────────────────────────────────────────────────────
+// Phase 8 — Certificates & professional growth.
+// Certificates are ALWAYS school-owned (schoolId NOT NULL): a
+// certificate records that ONE teacher of THIS school satisfied the
+// completion requirements of a course/program, per the SAME rules the
+// server-side eligibility engine enforces at issuance time.
+//
+// Status model: ISSUED | REVOKED persisted. Expiration is DERIVED
+// from expiresAt (never a stored status), so a certificate can never
+// be simultaneously revoked and expired.
+//
+// Duplicate prevention: unique (teacherId, courseId) and
+// (teacherId, programId) at the DB level — one completion
+// certificate per teacher per qualifying content. Rows remain after
+// revocation (audit-first), so a revoked certificate still blocks
+// accidental re-issuance.
+// ─────────────────────────────────────────────────────────────────
+
+model Certificate {
+  id       String @id @default(cuid())
+  /// Owning school tenant (the ISSUING school — never null).
+  schoolId String
+  school   School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+
+  /// The certified teacher. Always an active TEACHER of the owning
+  /// school (service-enforced on every write — never client-trusted).
+  teacherId String
+  teacher   User   @relation("CertificateOwner", fields: [teacherId], references: [id], onDelete: Restrict)
+
+  /// Human-readable serial (MQ-YYYY-XXXXXX) — unique, printed on the
+  /// certificate and accepted by the verification search.
+  certificateNumber String @unique
+  /// Public verification code (16-char Crockford base32, stored
+  /// WITHOUT dashes) — unique, collision-resistant, safe to print.
+  verificationCode  String @unique
+
+  titleAr       String
+  titleEn       String?
+  descriptionAr String?
+  descriptionEn String?
+
+  /// The qualifying content. The service requires at least ONE of the
+  /// two — eligibility is always computed against real learning data.
+  programId String?
+  program   TrainingProgram? @relation(fields: [programId], references: [id], onDelete: SetNull)
+  courseId  String?
+  course    Course?          @relation(fields: [courseId], references: [id], onDelete: SetNull)
+
+  /// ISSUED | REVOKED — canonical key, validated with Zod on write.
+  status String @default("ISSUED")
+
+  issuedAt  DateTime
+  /// Null = the certificate never expires.
+  expiresAt DateTime?
+
+  /// Issuance audit: who issued it + issuing-authority label snapshot.
+  issuedById      String
+  issuedBy        User    @relation("CertificateIssuer", fields: [issuedById], references: [id])
+  issuerRoleLabel String?
+
+  /// Revocation audit (null while ISSUED).
+  revokedById      String?
+  revokedBy        User?     @relation("CertificateRevoker", fields: [revokedById], references: [id])
+  revokedAt        DateTime?
+  revocationReason String?
+
+  /// JSON snapshot of the eligibility rules + achieved results checked
+  /// server-side at issuance (audit of WHAT qualified the teacher).
+  criteriaSnapshotJson String?
+
+  /// School-signatory snapshot captured at ISSUANCE time from the active
+  /// SCHOOL_MANAGER user of the issuing school (server-resolved via
+  /// src/lib/certificates/signatory.ts — never client input, never
+  /// hardcoded). Null = legacy certificate or no manager existed then.
+  schoolSignatoryName  String?
+  schoolSignatoryTitle String?
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  events           CertificateEvent[]
+  /**
+   * Phase 9 — impact surveys linked to this certificate.
+   */
+  surveys          Survey[]
+  /**
+   * Batch 1 — the course completion this certificate was auto-issued for.
+   */
+  completionRecord CourseCompletion?  @relation("CourseCompletionCertificate")
+
+  /// One completion certificate per teacher per qualifying content.
+  @@unique([teacherId, courseId])
+  @@unique([teacherId, programId])
+  @@index([schoolId, status])
+  @@index([teacherId])
+  @@map("certificates")
+}
+
+/**
+ * Append-only audit trail for certificate lifecycle events (ISSUED /
+ * REVOKED). The service never updates or deletes events — revocation
+ * ADDS a new event, preserving the full history.
+ */
+model CertificateEvent {
+  id            String      @id @default(cuid())
+  certificateId String
+  certificate   Certificate @relation(fields: [certificateId], references: [id], onDelete: Cascade)
+  /// ISSUED | REVOKED — canonical key, validated on write.
+  type          String
+  /// Actor that performed the action (null = system).
+  actorId       String?
+  actor         User?       @relation("CertificateEventActor", fields: [actorId], references: [id], onDelete: SetNull)
+  /// Role key snapshot at event time.
+  actorRole     String?
+  /// Free-text note (the revocation reason is duplicated here).
+  note          String?
+  createdAt     DateTime    @default(now())
+
+  @@index([certificateId])
+  @@map("certificate_events")
+}
+
+/**
+ * ------------------------------------------------------------------
+ */
+/**
+ * Phase 9 — impact surveys, follow-up & outcome measurement
+ */
+/**
+ */
+/**
+ * Tenancy: surveys and follow-ups are ALWAYS school-owned (schoolId
+ */
+/**
+ * NOT NULL) — SUPER_ADMIN has no operational write path, mirroring
+ */
+/**
+ * the Phase 7/8 rule. Statuses/audience modes are canonical English
+ */
+/**
+ * keys validated with Zod on every write (SQLite has no native enums).
+ */
+/**
+ */
+/**
+ * PRIVACY: anonymous surveys NEVER persist respondent identity — the
+ */
+/**
+ * respondentId stays null for the whole row lifetime, individual
+ */
+/**
+ * responses are never exposed, and small-group aggregates (fewer than
+ */
+/**
+ * the configured threshold) are suppressed. Where pre/post linking is
+ */
+/**
+ * explicitly enabled, only a pseudonymous SHA-256 key is stored — it
+ */
+/**
+ * cannot be reversed to a user identity from the database alone.
+ */
+/**
+ * ------------------------------------------------------------------
+ */
+
+/**
+ * An impact survey (questionnaire). DRAFT -> PUBLISHED -> CLOSED ->
+ * ARCHIVED lifecycle. Publishing is a server-validated workflow that
+ * requires at least one question and consistent dates. An optional
+ * evaluation STAGE (before training / after training / application
+ * follow-up) plus content links let the office measure training impact;
+ * a shared linkPairCode connects pre/post surveys for change analysis.
+ */
+model Survey {
+  id       String @id @default(cuid())
+  /// Owning school tenant (never null — surveys are school work).
+  schoolId String
+  school   School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+
+  /// Authoring user (office manager or supervisor within their scope).
+  ownerUserId String
+  owner       User   @relation("SurveyOwner", fields: [ownerUserId], references: [id], onDelete: Restrict)
+
+  titleAr        String
+  titleEn        String?
+  descriptionAr  String?
+  descriptionEn  String?
+  /// Purpose shown to respondents before the questions.
+  purposeAr      String?
+  /// Respondent instructions shown above the first question.
+  instructionsAr String?
+
+  // Optional impact links — every linked row must belong to the same
+  // school (or be platform-wide content) and must not be archived
+  // (validated in the service on every write).
+  programId     String?
+  program       TrainingProgram? @relation(fields: [programId], references: [id], onDelete: SetNull)
+  courseId      String?
+  course        Course?          @relation(fields: [courseId], references: [id], onDelete: SetNull)
+  lessonId      String?
+  lesson        CourseLesson?    @relation(fields: [lessonId], references: [id], onDelete: SetNull)
+  assignmentId  String?
+  assignment    Assignment?      @relation(fields: [assignmentId], references: [id], onDelete: SetNull)
+  certificateId String?
+  certificate   Certificate?     @relation(fields: [certificateId], references: [id], onDelete: SetNull)
+
+  /// PRE_TRAINING | AFTER_TRAINING | APPLICATION_FOLLOWUP | null
+  /// (null = a general survey with no impact-evaluation stage).
+  stage        String?
+  /// Shared pairing code joining a pre-training survey with its
+  /// after-training twin (e.g. "P9-PAIR-007"). Required for stage
+  /// comparisons; never secret — it only names the pair.
+  linkPairCode String?
+
+  // Audience targeting — ids validated server-side, always in-school.
+  // ALL_TEACHERS | BRANCHES | TEACHERS (same modes as Phase 7).
+  audienceMode         String  @default("ALL_TEACHERS")
+  targetBranchIdsJson  String?
+  targetTeacherIdsJson String?
+
+  /// Anonymous surveys store NO respondent identity (respondentId stays
+  /// null forever). Individual responses and drafts are unavailable —
+  /// the create form explains this trade-off before enabling it.
+  anonymous              Boolean @default(false)
+  /// Allow more than one submission from the same respondent (identified
+  /// surveys only; anonymous duplicates cannot technically be prevented
+  /// without identity — surfaced as an explicit limitation in the UI).
+  allowMultipleResponses Boolean @default(false)
+  /// Pseudonymous pre/post linking for anonymous surveys: stores a
+  /// SHA-256 respondentKey derived from linkPairCode + user id. The key
+  /// never appears in UI payloads and cannot be reversed without both
+  /// the database and the source pepper.
+  linkResponsesEnabled   Boolean @default(false)
+
+  // DRAFT | PUBLISHED | CLOSED | ARCHIVED (ARCHIVED is terminal)
+  status String @default("DRAFT")
+
+  /// Response window — null opensAt = open on publish, null closesAt
+  /// = open until manually closed. Server-enforced on every submission.
+  opensAt     DateTime?
+  closesAt    DateTime?
+  publishedAt DateTime?
+  closedAt    DateTime?
+  archivedAt  DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  questions SurveyQuestion[]
+  responses SurveyResponse[]
+  events    SurveyEvent[]
+  /**
+   * Phase 9 — follow-ups that reference this survey.
+   */
+  followUps FollowUp[]
+
+  @@index([schoolId, status])
+  @@index([ownerUserId])
+  @@index([programId])
+  @@index([courseId])
+  @@map("surveys")
+}
+
+/**
+ * One question inside a survey. Ordering is a plain integer normalized
+ * 1..N by the service on every save (no DB-unique — mirrors the Phase 5
+ * section/lesson ordering approach). Options for choice questions are
+ * stored as a JSON string[]; submissions snapshot the selected option
+ * TEXTS so later question edits cannot corrupt historical results.
+ */
+model SurveyQuestion {
+  id       String @id @default(cuid())
+  surveyId String
+  survey   Survey @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+
+  orderIndex Int
+  textAr     String
+  /// Optional helper line under the question text.
+  helpTextAr String?
+
+  /// SINGLE_CHOICE | MULTI_CHOICE | RATING | LIKERT | SHORT_TEXT |
+  /// LONG_TEXT | YES_NO — validated with Zod on every write.
+  type     String
+  /// Required questions must carry an answer at submission time.
+  required Boolean @default(false)
+
+  /// JSON string[] — 2..10 options for SINGLE_CHOICE / MULTI_CHOICE.
+  optionsJson String?
+  /// RATING scale bounds (1..10); defaults to 1..5 when null.
+  minScore    Int?
+  maxScore    Int?
+
+  answers SurveyAnswer[]
+
+  @@index([surveyId])
+  @@map("survey_questions")
+}
+
+/**
+ * A respondent's progress on one survey. DRAFT rows (identified surveys
+ * only) save progress; SUBMITTED rows are immutable (no edit path —
+ * re-submission only when the survey explicitly allows multiple
+ * responses). For anonymous surveys respondentId is null FOREVER — the
+ * /// row is created directly in SUBMITTED state.
+ */
+model SurveyResponse {
+  id       String @id @default(cuid())
+  surveyId String
+  survey   Survey @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+  /// Denormalized owning school for tenant-scoped queries.
+  schoolId String
+
+  /// Null for anonymous surveys — identity is never persisted.
+  respondentId String?
+  respondent   User?   @relation("SurveyRespondent", fields: [respondentId], references: [id], onDelete: SetNull)
+
+  /// Pseudonymous pairing key (SHA-256 of linkPairCode + user id +
+  /// pepper) — present ONLY for anonymous surveys with linking enabled.
+  /// Used exclusively for aggregate pre/post matching.
+  respondentKey String?
+
+  /// DRAFT | SUBMITTED
+  status      String    @default("DRAFT")
+  submittedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  answers SurveyAnswer[]
+
+  @@index([surveyId])
+  @@index([schoolId])
+  @@index([respondentId])
+  @@index([respondentKey])
+  @@map("survey_responses")
+}
+
+/**
+ * One answer inside a response. The value column depends on the
+ * question type: valueNumber for RATING/LIKERT/YES_NO, valueText for
+ * SHORT/LONG_TEXT, selectedOptionsJson (string[]) for choice types.
+ * Enforced with Zod at submission; the service re-checks every value
+ * against its question definition (type, scale bounds, option set).
+ */
+model SurveyAnswer {
+  id         String         @id @default(cuid())
+  responseId String
+  response   SurveyResponse @relation(fields: [responseId], references: [id], onDelete: Cascade)
+  questionId String
+  question   SurveyQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  valueNumber         Int?
+  valueText           String?
+  selectedOptionsJson String?
+
+  @@unique([responseId, questionId])
+  @@index([questionId])
+  @@map("survey_answers")
+}
+
+/**
+ * Append-only audit trail for survey lifecycle events (CREATED /
+ * UPDATED / PUBLISHED / CLOSED / ARCHIVED). Never updated or deleted —
+ * status changes ADD events, preserving the full history.
+ */
+model SurveyEvent {
+  id       String @id @default(cuid())
+  surveyId String
+  survey   Survey @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+
+  /// CREATED | UPDATED | PUBLISHED | CLOSED | ARCHIVED
+  type      String
+  /// Actor that performed the action (null = system).
+  actorId   String?
+  actor     User?    @relation("SurveyEventActor", fields: [actorId], references: [id], onDelete: SetNull)
+  actorRole String?
+  note      String?
+  createdAt DateTime @default(now())
+
+  @@index([surveyId])
+  @@map("survey_events")
+}
+
+/**
+ * A follow-up record: a supervisor's structured classroom-application
+ * visit for one teacher. Internal notes (observations, challenges,
+ * support needs) are NEVER rendered to teachers; the shared view shows
+ * only the explicit subset (title, purpose, dates, status,
+ * recommendations) and only when sharedWithTeacher is true.
+ */
+model FollowUp {
+  id       String @id @default(cuid())
+  schoolId String
+  school   School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+
+  /// The followed-up teacher (active TEACHER of the owning school).
+  teacherId String
+  teacher   User   @relation("FollowUpTeacher", fields: [teacherId], references: [id], onDelete: Restrict)
+
+  /// Responsible supervisor — must cover the teacher (assigned or via
+  /// branch grant); office managers may assign any school supervisor.
+  supervisorId String
+  supervisor   User   @relation("FollowUpSupervisor", fields: [supervisorId], references: [id], onDelete: Restrict)
+
+  /// Creator (manager or the supervisor themself) — audit anchor.
+  createdById String
+  createdBy   User   @relation("FollowUpCreator", fields: [createdById], references: [id], onDelete: Restrict)
+
+  titleAr        String
+  purposeAr      String?
+  /// The follow-up session date.
+  followUpDate   DateTime
+  /// Scheduled next follow-up (date-based workflow, optional).
+  nextFollowUpAt DateTime?
+
+  /// PLANNED | IN_PROGRESS | COMPLETED | CANCELLED
+  status String @default("PLANNED")
+
+  // Optional links (same-tenant guards in the service).
+  programId    String?
+  program      TrainingProgram? @relation(fields: [programId], references: [id], onDelete: SetNull)
+  courseId     String?
+  course       Course?          @relation(fields: [courseId], references: [id], onDelete: SetNull)
+  surveyId     String?
+  survey       Survey?          @relation(fields: [surveyId], references: [id], onDelete: SetNull)
+  assignmentId String?
+  assignment   Assignment?      @relation(fields: [assignmentId], references: [id], onDelete: SetNull)
+
+  // Internal supervisor notes — never exposed to TEACHER role.
+  observationAr     String?
+  progressAr        String?
+  challengesAr      String?
+  supportNeedsAr    String?
+  /// Included in the teacher-shared view (explicitly shared content).
+  recommendationsAr String?
+  /// Master switch: teacher can see the shared subset of this record.
+  sharedWithTeacher Boolean @default(false)
+
+  completedAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  /**
+   * Phase 10 — soft-archive timestamp (null = active workflow). The
+   * record's status is never altered by archiving; active lists filter
+   * on archivedAt: null so archived history stays out of live queues.
+   */
+  archivedAt   DateTime?
+  archivedById String?
+  archiver     User?     @relation("FollowUpArchiver", fields: [archivedById], references: [id], onDelete: SetNull)
+
+  events FollowUpEvent[]
+
+  @@index([schoolId, status])
+  @@index([teacherId])
+  @@index([supervisorId])
+  @@index([schoolId, nextFollowUpAt])
+  @@index([archivedAt])
+  @@map("follow_ups")
+}
+
+/**
+ * Phase 10 — append-only audit trail for archive and restore operations
+ * across entity types that carry a safe archival lifecycle
+ * (TrainingProgram / Course / Assessment / Assignment / Survey /
+ * FollowUp). The service never updates or deletes events. Records whose
+ * phases already own an event stream (SurveyEvent, FollowUpEvent) ALSO
+ * get an entry here so the archive center shows one unified trail;
+ * entities without their own event model (programs, courses,
+ * assessments, assignments) rely on this table as their archive audit.
+ */
+model ArchiveEvent {
+  id       String  @id @default(cuid())
+  /// Owning school tenant. Null = platform-wide content (schoolId null
+  /// programs/courses/assessments) touched by SUPER_ADMIN.
+  schoolId String?
+  school   School? @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+
+  /// PROGRAM | COURSE | ASSESSMENT | ASSIGNMENT | SURVEY | FOLLOW_UP
+  entityType String
+  entityId   String
+  /// ARCHIVED | RESTORED
+  action     String
+
+  actorId     String?
+  actor       User?    @relation("ArchiveEventActor", fields: [actorId], references: [id], onDelete: SetNull)
+  actorRole   String?
+  /// Human-readable record title snapshot at event time.
+  entityTitle String?
+  note        String?
+  createdAt   DateTime @default(now())
+
+  @@index([entityType, entityId])
+  @@index([schoolId])
+  @@map("archive_events")
+}
+
+/**
+ * Append-only history for follow-up records (CREATED / UPDATED /
+ * STATUS_CHANGED / SHARING_CHANGED). Gives supervisors and office
+ * managers the full modification trail without overwriting anything.
+ */
+model FollowUpEvent {
+  id         String   @id @default(cuid())
+  followUpId String
+  followUp   FollowUp @relation(fields: [followUpId], references: [id], onDelete: Cascade)
+
+  /// CREATED | UPDATED | STATUS_CHANGED | SHARING_CHANGED
+  type      String
+  actorId   String?
+  actor     User?    @relation("FollowUpEventActor", fields: [actorId], references: [id], onDelete: SetNull)
+  actorRole String?
+  note      String?
+  createdAt DateTime @default(now())
+
+  @@index([followUpId])
+  @@map("follow_up_events")
+}
+
+// ─────────────────────────────────────────────────────────────────
+// Phase 11 — notifications, preferences & email delivery audit.
+//
+// Recipient ownership: a notification row is PRIVATE to its user —
+// every read path filters on userId server-side (never client-trusted).
+//
+// Idempotency: event-driven notifications carry a stable eventId and
+// the DB enforces unique (userId, eventId), so retrying the same event
+// can never duplicate a notification. NULL eventIds (rare, one-shot
+// writes) are unconstrained by SQLite's NULL-aware unique semantics.
+//
+// Destination safety: destinationUrl always starts with a single "/"
+// and is validated against the internal path allow-list in
+// src/lib/notifications/urls.ts — external URLs are never stored.
+//
+// Email: delivery attempts are recorded in EmailDelivery (queue +
+// audit in one row) with provider message ids, attempt counts and
+// SANITIZED error categories only — no tokens, no message bodies,
+// no provider secrets are ever persisted here.
+// ─────────────────────────────────────────────────────────────────
+
+/**
+ * One in-app notification for ONE recipient. Arabic is the primary
+ * language; optional English mirrors exist for bilingual rendering.
+ * readAt is set by the owner's own actions only (ownership enforced
+ * in the service layer and API routes).
+ */
+model Notification {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation("NotificationOwner", fields: [userId], references: [id], onDelete: Cascade)
+
+  /// Canonical event key (e.g. ASSIGNMENT_PUBLISHED) — see
+  /// src/config/notifications.ts for the full list.
+  type     String
+  /// ASSIGNMENTS | ASSESSMENTS | COURSES | SURVEYS | FOLLOWUPS |
+  /// CERTIFICATES | ACCOUNT | PLATFORM — drives preference filtering.
+  category String
+
+  titleAr String
+  bodyAr  String
+  titleEn String?
+  bodyEn  String?
+
+  /// Related resource discriminator (e.g. "Assignment") + id — used for
+  /// dedupe context and future deep-links; never trusted for access.
+  resourceType   String?
+  resourceId     String?
+  /// Validated INTERNAL destination (starts with "/") or null.
+  destinationUrl String?
+
+  /// Mirror of the linked email delivery status (null = no email was
+  /// part of this notification): QUEUED | SENT | FAILED | DISABLED.
+  emailStatus String?
+
+  /// Stable event identifier for idempotency (unique per recipient).
+  eventId String?
+
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@unique([userId, eventId])
+  @@index([userId, createdAt])
+  @@index([userId, readAt])
+  @@index([category, createdAt])
+  @@map("notifications")
+}
+
+/**
+ * Per-user delivery preferences. Persisted and enforced SERVER-SIDE:
+ * the notification service consults this row before creating anything.
+ * Account-security messages (email verification, password reset,
+ * password changed) are NOT governed by these flags — they always
+ * proceed because secure operation depends on them.
+ */
+model NotificationPreference {
+  userId String @id
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// Master switches. emailEnabled gates OPTIONAL notification emails;
+  /// it never gates account-security mail.
+  inAppEnabled Boolean @default(true)
+  emailEnabled Boolean @default(false)
+
+  /// Per-category toggles (in-app + optional email together).
+  assignments  Boolean @default(true)
+  assessments  Boolean @default(true)
+  courses      Boolean @default(true)
+  surveys      Boolean @default(true)
+  followups    Boolean @default(true)
+  certificates Boolean @default(true)
+  platform     Boolean @default(true)
+
+  updatedAt DateTime @updatedAt
+
+  @@map("notification_preferences")
+}
+
+/**
+ * Queue + audit row for ONE outbound email. Lifecycle:
+ * QUEUED -> PROCESSING -> SENT | FAILED
+ * with bounded retries (attemptCount/maxAttempts + nextAttemptAt
+ * backoff) and optimistic claiming (conditional updateMany on status)
+ * so concurrent workers can never double-send the same row.
+ * Privacy: subject/template/category are operational metadata; raw
+ * message bodies, verification tokens and provider secrets are never
+ * stored. Recipient emails are masked on every read path exposed to
+ * the UI (local-part asterisked).
+ */
+model EmailDelivery {
+  id       String  @id @default(cuid())
+  toEmail  String
+  toUserId String?
+  user     User?   @relation("EmailDeliveryOwner", fields: [toUserId], references: [id], onDelete: SetNull)
+
+  subject        String
+  /// Template key (e.g. "assignment-published") — see templates.ts.
+  template       String
+  /// ACCOUNT (security/account mail) or a Notification category.
+  category       String  @default("ACCOUNT")
+  /// Owning school tenant when the mail is school-scoped (null =
+  /// platform/account mail). Used for school-scoped delivery health.
+  schoolId       String?
+  notificationId String?
+
+  /// QUEUED | PROCESSING | SENT | FAILED
+  status            String  @default("QUEUED")
+  provider          String?
+  providerMessageId String?
+
+  attemptCount  Int       @default(0)
+  maxAttempts   Int       @default(4)
+  nextAttemptAt DateTime  @default(now())
+  lockedAt      DateTime?
+  lockedBy      String?
+
+  /// Sanitized failure classification (NETWORK | AUTH | RATE_LIMIT |
+  /// VALIDATION | PROVIDER | NOT_CONFIGURED) + short provider message.
+  lastErrorCategory String?
+  lastErrorMessage  String?
+  lastAttemptAt     DateTime?
+  sentAt            DateTime?
+
+  /// Stable idempotency key — unique at the DB level so the same
+  /// logical email can never be queued twice.
+  dedupeKey String? @unique
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status, nextAttemptAt])
+  @@index([schoolId, createdAt])
+  @@index([toUserId, createdAt])
+  @@map("email_deliveries")
+}
+
+// ─────────────────────────────────────────────────────────────────
+// Batch 1 — learning progress, course completion & course comments.
+//
+// Restores the original HTML platform's closed learning loop:
+//   enroll -> complete every published lesson -> pass the course
+//   assessment -> COMPLETION RECORD -> hours -> auto certificate
+//   -> impact survey.
+//
+// Tenancy: rows inherit the course's schoolId (null = platform-wide
+// course); CourseCompletion snapshots it at completion time so the
+// row stays auditable even if the course tenant changes later.
+//
+// Idempotency: unique (lessonId, userId) and unique (courseId, userId)
+// make progress marks and completion creation race-safe — retried
+// writes collapse into the same row instead of duplicating.
+// ─────────────────────────────────────────────────────────────────
+
+/**
+ * One teacher's completion of ONE published lesson. Written only by
+ * the server after access checks (lesson published + course visible +
+ * enrollment). Completing a lesson is a fact, not an editable state —
+ * there is no un-complete path, matching the original HTML behavior
+ * where watched videos stay watched.
+ */
+model CourseLessonProgress {
+  id          String   @id @default(cuid())
+  /// Denormalized owning course for fast gating queries.
+  courseId    String
+  lessonId    String
+  userId      String
+  completedAt DateTime @default(now())
+
+  course Course       @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  lesson CourseLesson @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  user   User         @relation("LessonProgressOwner", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([lessonId, userId])
+  @@index([userId, courseId])
+  @@map("course_lesson_progress")
+}
+
+/**
+ * The completion record for one teacher and one course. Created
+ * atomically by the server when the course requirements are met
+ * (every published lesson completed AND every published assessment
+ * passed — the same eligibility the manual certificate flow checks).
+ * Snapshots the achieved results so later course edits cannot
+ * rewrite history.
+ */
+model CourseCompletion {
+  id               String   @id @default(cuid())
+  courseId         String
+  userId           String
+  /// Tenant snapshot of the course at completion time (null = platform).
+  courseSchoolId   String?
+  /// Published-lesson totals at completion time.
+  totalLessons     Int
+  completedLessons Int
+  /// Best percentage among PASSED attempts of the course's published
+  /// assessments (null when the course has no assessments).
+  bestPercentage   Int?
+  /// Snapshot of course.estimatedHours at completion (the hours the
+  /// teacher earns — mirrors the original HTML completion.hours).
+  hours            Float?
+  completedAt      DateTime @default(now())
+  /// Batch 2 — academic year this completion is counted in (1448هـ style).
+  academicYear     String?
+  /// The certificate auto-issued at completion (null = issuance was
+  /// blocked, e.g. no active school manager — it can be issued manually).
+  certificateId    String?  @unique
+
+  course        Course       @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  user          User         @relation("CourseCompletionOwner", fields: [userId], references: [id], onDelete: Cascade)
+  certificate   Certificate? @relation("CourseCompletionCertificate", fields: [certificateId], references: [id], onDelete: SetNull)
+  /// Reviewer who finalized a NEEDS_REVIEW attempt that completed the
+  /// course (null for auto-graded completions) — audit anchor.
+  certifiedById String?
+  certifiedBy   User?        @relation("CourseCompletionCertifier", fields: [certifiedById], references: [id], onDelete: SetNull)
+
+  @@unique([courseId, userId])
+  @@index([userId])
+  @@index([courseSchoolId])
+  @@index([academicYear])
+  @@map("course_completions")
+}
+
+/**
+ * A course-wall comment. Visible to every viewer of the course
+ * learning page (teachers + school staff per the learning-view access
+ * rules); writes are tenant-scoped by the service layer. The HTML
+ * platform's teacher/supervisor dialogue happens here bound to real
+ * user ids — never name-string matching.
+ */
+model CourseComment {
+  id        String   @id @default(cuid())
+  courseId  String
+  /// Tenant snapshot of the course (null = platform-wide course).
+  schoolId  String?
+  authorId  String
+  body      String
+  createdAt DateTime @default(now())
+
+  course Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  author User   @relation("CourseCommentAuthor", fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@index([courseId, createdAt])
+  @@map("course_comments")
+}
+
+/**
+ * ------------------------------------------------------------------
+ */
+/**
+ * Batch 2 — professional growth ladder, supervisor messaging,
+ */
+/**
+ * yearly training archives and platform settings.
+ */
+/**
+ */
+/**
+ * Level ids are the canonical strings "T0".."T5" (no SQLite enums);
+ */
+/**
+ * promotion rules live in src/config/growth.ts and are enforced by
+ */
+/**
+ * src/lib/growth/service.ts on every write.
+ */
+/**
+ * ------------------------------------------------------------------
+ */
+
+/**
+ * One entry of the professional growth ladder. Every classification or
+ * approved promotion writes ONE append-only row — the full history is
+ * kept, never overwritten (HTML parity: تصنيف المشرف / اعتماد الانتقال).
+ */
+model GrowthEvent {
+  id        String   @id @default(cuid())
+  userId    String
+  /// Null for the very first classification.
+  fromLevel String?
+  toLevel   String
+  /// MANUAL_SUPERVISOR | PROMOTION_APPROVED | SEED
+  reason    String
+  /// Optional free-text note written by the acting supervisor.
+  note      String?
+  actorId   String?
+  createdAt DateTime @default(now())
+
+  user  User  @relation("GrowthEventUser", fields: [userId], references: [id], onDelete: Cascade)
+  actor User? @relation("GrowthEventActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([actorId])
+  @@map("growth_events")
+}
+
+/**
+ * A supervisor -> teacher platform message (HTML v38/v40 parity: type
+ * + body, delivered in-app). Rows are bound to real user ids; the
+ * recipient reads them at /messages and every delivery also flows
+ * through the notification center (category MESSAGES).
+ */
+model TeacherMessage {
+  id          String    @id @default(cuid())
+  senderId    String
+  recipientId String
+  /// FOLLOW_UP | PRAISE | GUIDANCE | ALERT | TASK | EVALUATION
+  type        String
+  body        String
+  readAt      DateTime?
+  createdAt   DateTime  @default(now())
+
+  sender    User @relation("MessageSender", fields: [senderId], references: [id], onDelete: Cascade)
+  recipient User @relation("MessageRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
+
+  @@index([recipientId, createdAt])
+  @@index([senderId, createdAt])
+  @@map("teacher_messages")
+}
+
+/**
+ * A yearly training archive (HTML v26 parity). Re-archiving the same
+ * academic year for the same scope REPLACES the snapshot (unique
+ * scopeKey = year + school) — the payload is an immutable JSON copy of
+ * that year's courses, completions and certificates, so year
+ * boundaries never lose data. schoolId null = platform-wide archive.
+ */
+model TrainingArchive {
+  id                String   @id @default(cuid())
+  academicYear      String
+  /// Null = platform-wide archive (SUPER_ADMIN scope).
+  schoolId          String?
+  /// Unique per (year, scope): "1448هـ|platform" or "1448هـ|<schoolId>".
+  scopeKey          String   @unique
+  archivedAt        DateTime @default(now())
+  coursesCount      Int
+  completionsCount  Int
+  certificatesCount Int
+  /// JSON snapshot: { courses, completions, certificates }.
+  payloadJson       String
+  createdById       String?
+  createdBy         User?    @relation("TrainingArchiveActor", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([academicYear])
+  @@map("training_archives")
+}
+
+/**
+ * A platform setting row (key/value). Used for the active academic
+ * year ("academicYear.active") — created on demand by the service.
+ */
+model SystemSetting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
+
+  @@map("system_settings")
+}
+
+/**
+ * Mandatory video playback state for one teacher and one published
+ * lesson — the anti-cheat ledger behind sequential learning.
+ * Written ONLY by the server heartbeat (reportWatchProgressAction):
+ * - watchSeconds grows at most with wall-clock time (1x speed is
+ * enforced server-side by capping each delta at the elapsed real
+ * seconds between heartbeats + small network grace),
+ * - maxPositionSeconds can never outrun watchSeconds,
+ * - completion is decided by the SERVER against the course's
+ * lessonCompletionThreshold — the client can never POST "done".
+ */
+model LessonWatchState {
+  id                      String   @id @default(cuid())
+  /// Denormalized owning course for fast gating queries.
+  courseId                String
+  lessonId                String
+  userId                  String
+  /// Wall-clock-validated watched seconds (monotonic, clamped to media length).
+  watchSeconds            Float    @default(0)
+  /// Highest legitimately reached position (resume ceiling while watching).
+  maxPositionSeconds      Float    @default(0)
+  /// Last reported position — the resume point after a refresh.
+  lastPositionSeconds     Float    @default(0)
+  /// Client-reported media length, used ONLY when the lesson has no
+  /// instructor-captured durationSeconds (best-effort fallback).
+  reportedDurationSeconds Float?
+  lastHeartbeatAt         DateTime @default(now())
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+
+  course Course       @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  lesson CourseLesson @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  user   User         @relation("LessonWatchOwner", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([lessonId, userId])
+  @@index([userId, courseId])
+  @@map("lesson_watch_states")
+}
+
+
+===== FILE: package.json =====
+{
+  "name": "manarat-qurtubah-platform",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "postinstall": "prisma generate",
+    "typecheck": "tsc --noEmit",
+    "typecheck:tests": "tsc -p tsconfig.tests.json",
+    "test": "bun test",
+    "db:generate": "prisma generate",
+    "db:migrate:deploy": "prisma migrate deploy",
+    "db:deploy": "prisma migrate deploy",
+    "db:migrate:status": "prisma migrate status",
+    "db:migrate:data": "node scripts/migrate-sqlite-to-postgres.mjs",
+    "db:studio": "prisma studio"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.1163.0",
+    "@aws-sdk/s3-request-presigner": "^3.1163.0",
+    "@prisma/client": "^6.19.3",
+    "@radix-ui/react-alert-dialog": "^1.2.1",
+    "@radix-ui/react-avatar": "^1.3.1",
+    "@radix-ui/react-checkbox": "^1.4.1",
+    "@radix-ui/react-dialog": "^1.3.1",
+    "@radix-ui/react-dropdown-menu": "^2.2.1",
+    "@radix-ui/react-label": "^2.1.17",
+    "@radix-ui/react-popover": "^1.3.1",
+    "@radix-ui/react-radio-group": "^1.5.1",
+    "@radix-ui/react-select": "^2.4.1",
+    "@radix-ui/react-separator": "^1.2.0",
+    "@radix-ui/react-slot": "^1.5.0",
+    "@radix-ui/react-switch": "^1.4.1",
+    "@radix-ui/react-toast": "^1.3.1",
+    "bcryptjs": "^3.0.2",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "jose": "^6.2.13",
+    "lucide-react": "^0.545.0",
+    "next": "^16.1.1",
+    "nodemailer": "^6.10.1",
+    "qrcode": "^1.5.4",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "recharts": "^2.15.4",
+    "server-only": "^0.0.1",
+    "tailwind-merge": "^3.7.0",
+    "tailwindcss-animate": "^1.0.7",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.3.3",
+    "@types/node": "^24",
+    "@types/nodemailer": "^6.4.24",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "autoprefixer": "^10.6.2",
+    "bun-types": "^1.2.23",
+    "postcss": "^8.5.32",
+    "prisma": "^6.19.3",
+    "tailwindcss": "^4.3.3",
+    "typescript": "^5.9.3"
+  }
+}
+
+
+===== FILE: src\components\dashboard\users-metrics.tsx =====
+import Link from "next/link";
+import { ChevronLeft, Eye, ShieldCheck, UserCheck, UserCog, Users } from "lucide-react";
+
+import { SectionCard } from "@/components/platform/section-card";
+import { getPlatformUsersMetrics, getSchoolUsersMetrics } from "@/lib/users/directory";
+
+/**
+ * Real, persisted USER metrics for the dashboard (Phase 4):
+ *   - no schoolId -> platform-wide (SUPER_ADMIN);
+ *   - schoolId    -> one school (office manager; the id comes from the
+ *     session, never the client). A school-scoped viewer never sees
+ *     another school's counts.
+ */
+interface UsersMetricsSectionProps {
+  schoolId?: string;
+}
+
+export async function UsersMetricsSection({ schoolId }: UsersMetricsSectionProps) {
+  const metrics = schoolId
+    ? await getSchoolUsersMetrics(schoolId)
+    : await getPlatformUsersMetrics();
+
+  const items = schoolId
+    ? [
+        {
+          id: "school-users",
+          label: "مستخدمو المدرسة",
+          value: metrics.totalUsers,
+          icon: Users,
+          tileClass: "bg-brand-100 text-brand-700",
+        },
+        {
+          id: "school-teachers",
+          label: "المعلمون",
+          value: metrics.teachersCount,
+          icon: UserCheck,
+          tileClass: "bg-info-soft text-info",
+        },
+        {
+          id: "school-supervisors",
+          label: "المشرفون التربويون",
+          value: metrics.supervisorsCount,
+          icon: UserCog,
+          tileClass: "bg-success-soft text-success",
+        },
+        {
+          id: "school-active",
+          label: "حسابات نشطة",
+          value: metrics.activeUsers,
+          icon: ShieldCheck,
+          tileClass: "bg-warning-soft text-warning",
+        },
+      ]
+    : [
+        {
+          id: "platform-users",
+          label: "إجمالي المستخدمين",
+          value: metrics.totalUsers,
+          icon: Users,
+          tileClass: "bg-brand-100 text-brand-700",
+        },
+        {
+          id: "platform-teachers",
+          label: "المعلمون",
+          value: metrics.teachersCount,
+          icon: UserCheck,
+          tileClass: "bg-info-soft text-info",
+        },
+        {
+          id: "platform-managers",
+          label: "مديرو مكاتب التطوير",
+          value: metrics.managersCount,
+          icon: UserCog,
+          tileClass: "bg-success-soft text-success",
+        },
+        {
+          id: "platform-active",
+          label: "حسابات نشطة",
+          value: metrics.activeUsers,
+          icon: ShieldCheck,
+          tileClass: "bg-warning-soft text-warning",
+        },
+      ];
+
+  return (
+    <SectionCard
+      title={schoolId ? "مستخدمو مدرستك" : "مستخدمو المنصة"}
+      description="مؤشرات حقيقية للحسابات من قاعدة البيانات — تُحدَّث مع كل إضافة أو تعديل."
+      action={
+        <Link
+          href="/users"
+          className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold text-brand-600 transition-colors hover:bg-brand-50 hover:text-brand-700"
+        >
+          دليل المستخدمين
+          <ChevronLeft className="size-3.5" aria-hidden="true" />
+        </Link>
+      }
+    >
+      <div
+        className="grid grid-cols-2 gap-3 xl:grid-cols-4"
+        role="list"
+        aria-label="مؤشرات المستخدمين"
+      >
+        {items.map((item) => {
+          const Icon = item.icon;
+          return (
+            <div
+              key={item.id}
+              role="listitem"
+              className="flex items-center gap-3 rounded-xl border bg-background/60 p-3.5"
+            >
+              <span
+                className={`flex size-10 shrink-0 items-center justify-center rounded-lg ${item.tileClass}`}
+                aria-hidden="true"
+              >
+                <Icon className="size-5" strokeWidth={1.9} />
+              </span>
+              <span className="min-w-0 leading-tight">
+                <span className="block text-xl font-extrabold tabular-nums text-foreground">
+                  {item.value}
+                </span>
+                <span className="block truncate text-xs font-medium text-muted-foreground">
+                  {item.label}
+                </span>
+              </span>
+            </div>
+          );
+        })}
+      </div>
+      {schoolId && metrics.deputiesCount > 0 && (
+        <p className="mt-3 flex items-center gap-1.5 text-xs text-muted-foreground">
+          <Eye className="size-3.5" aria-hidden="true" />
+          ويشمل {metrics.deputiesCount} وكيلًا تعليميًا بصلاحيات اطلاع.
+        </p>
+      )}
+    </SectionCard>
+  );
+}
+

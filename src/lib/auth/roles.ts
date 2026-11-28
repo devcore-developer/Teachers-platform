@@ -3,17 +3,20 @@
 /* validated with Zod on every write. Arabic labels are UI-only and     */
 /* never persisted.                                                     */
 /*                                                                      */
-/* Seven canonical roles. SCHOOL_MANAGER and IT_COORDINATOR have been   */
+/* Eight canonical roles. SCHOOL_MANAGER and IT_COORDINATOR have been   */
 /* part of the runtime authorization model since Batch 2 (dev-admin.ts  */
 /* contexts, IT service, account creation) — they are now declared      */
 /* HERE too so labels, navigation and capability checks stop falling    */
-/* back to raw English keys.                                            */
+/* back to raw English keys. BRANCH_MANAGER (multi-branch feature) is   */
+/* the manager of ONE branch: branch-scoped read/monitor capabilities   */
+/* only — never branch management, never school-wide settings.          */
 /* ------------------------------------------------------------------ */
 
 export const ROLE_KEYS = [
   "SUPER_ADMIN",
   "DEVELOPMENT_OFFICE_MANAGER",
   "SCHOOL_MANAGER",
+  "BRANCH_MANAGER",
   "IT_COORDINATOR",
   "EDUCATIONAL_DEPUTY",
   "EDUCATIONAL_SUPERVISOR",
@@ -27,6 +30,7 @@ export const ROLE_LABELS: Record<Role, string> = {
   SUPER_ADMIN: "مدير المنصة",
   DEVELOPMENT_OFFICE_MANAGER: "مدير مكتب التطوير",
   SCHOOL_MANAGER: "مدير مدرسة",
+  BRANCH_MANAGER: "مدير فرع",
   IT_COORDINATOR: "منسق تقنية المعلومات",
   EDUCATIONAL_DEPUTY: "الوكيل التعليمي",
   EDUCATIONAL_SUPERVISOR: "المشرف التربوي",
@@ -72,6 +76,16 @@ export function canManageSchoolBranding(role: string): boolean {
 
 /** School-level user management (directory + account creation). */
 export function canManageSchoolUsers(role: string): boolean {
+  return canAdministerSchool(role);
+}
+
+/**
+ * Branch management (create/edit branches, assign branch managers).
+ * School-level administration ONLY — the BRANCH_MANAGER role is
+ * deliberately NOT included: branch managers monitor their own branch,
+ * they never create or modify branches.
+ */
+export function canManageSchoolBranches(role: string): boolean {
   return canAdministerSchool(role);
 }
 
@@ -124,16 +138,8 @@ const NAV_ROLES: Record<string, Role[]> = {
     "EDUCATIONAL_SUPERVISOR",
     "TEACHER",
   ],
-  // Schools & Branches — the platform-schools directory is a
-  // PLATFORM-OWNER module: the sidebar section is visible exclusively
-  // to SUPER_ADMIN. The restriction is enforced server-side at every
-  // layer: navIdsForRole never emits the id for another role (so the
-  // sidebar/mobile nav cannot render it), the /schools pages redirect
-  // non-platform roles to /forbidden, and the school/branch services
-  // re-check the role on every mutation (platformOnlyError).
-  // School-level administrators keep their own untouched surfaces:
-  // users, teachers, registration-links, school-branding and settings.
-  schools: ["SUPER_ADMIN"],
+  // Platform + school administration
+  schools: ["SUPER_ADMIN", "DEVELOPMENT_OFFICE_MANAGER", "SCHOOL_MANAGER"],
   // Multi-school branding — school identity management (logo/name/colors)
   "school-branding": ["SUPER_ADMIN", "DEVELOPMENT_OFFICE_MANAGER", "SCHOOL_MANAGER"],
   // Phase 4 — user directory (school-scoped for office/school managers)
@@ -143,6 +149,12 @@ const NAV_ROLES: Record<string, Role[]> = {
   // Teacher self-registration links — generated/shared by the school
   // administration pair; SUPER_ADMIN manages any school's links
   "registration-links": ["SUPER_ADMIN", "DEVELOPMENT_OFFICE_MANAGER", "SCHOOL_MANAGER"],
+  // Branch-manager workspace — strictly branch-scoped pages: the
+  // dashboard/reports view (/branch) and the branch users list
+  // (/branch/users). Both re-check the role + branch binding
+  // server-side; the role NEVER receives school-admin modules.
+  "branch-dashboard": ["BRANCH_MANAGER"],
+  "branch-users": ["BRANCH_MANAGER"],
   // IT coordinator workspace — the exactly-two server-enforced
   // capabilities (assign teachers / recover accounts); every page and
   // service re-checks the role server-side, this only shapes navigation.

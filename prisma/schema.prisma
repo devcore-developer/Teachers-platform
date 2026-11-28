@@ -21,9 +21,8 @@ generator client {
 }
 
 datasource db {
-  provider  = "postgresql"
-  url       = env("DATABASE_URL")
-  directUrl = env("DIRECT_DATABASE_URL")
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
 }
 
 /**
@@ -109,12 +108,31 @@ model Branch {
   nameEn    String?
   /// Normalized Arabic/English name for in-school uniqueness (see above).
   nameNorm  String
+  /// LEGACY single stage key (primary | intermediate | secondary) — kept
+  /// in sync with stagesCsv[0] so existing readers never break. The
+  /// authoritative multi-classification lives in stagesCsv/gendersCsv.
   stage     String
+  /// Multi-branch classifications (multi-select checklist). CSV lists of
+  /// canonical keys validated with Zod on every write — SQLite has no
+  /// scalar lists and Postgres arrays would split the test harness, so a
+  /// CSV text column keeps validation/filtering simple and portable.
+  /// stagesCsv:  "primary,intermediate,secondary" (≥1, canonical order).
+  /// gendersCsv: "boys,girls" (0..2, canonical order).
+  stagesCsv  String  @default("")
+  gendersCsv String  @default("")
+  /// The branch's assigned BRANCH_MANAGER user (null = not assigned yet).
+  /// The teacher→branch→manager chain derives the manager for certificates
+  /// and dashboards — never stored per-teacher, never client-supplied.
+  /// @unique — one manager per branch (one-to-one relation requirement).
+  branchManagerId String? @unique
   isActive  Boolean  @default(true)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  /// The Branch Manager responsible for THIS branch (unique per branch —
+  /// one manager per branch; a manager manages exactly one branch).
+  branchManager User? @relation("BranchManagerUser", fields: [branchManagerId], references: [id], onDelete: SetNull)
 
   users                 User[]
   supervisorAssignments SupervisorAssignment[]
@@ -123,6 +141,7 @@ model Branch {
   /// Branch names must be unique within the same school (normalized).
   @@unique([schoolId, nameNorm])
   @@index([schoolId])
+  @@index([branchManagerId])
   @@map("branches")
 }
 
@@ -174,6 +193,12 @@ model User {
 
   school School? @relation(fields: [schoolId], references: [id], onDelete: Restrict)
   branch Branch? @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  /**
+   * Multi-branch feature — the branch THIS user manages (BRANCH_MANAGER
+   * role only; one managed branch per manager). Kept consistent with
+   * branchId by the service layer inside transactions.
+   */
+  managedBranch Branch? @relation("BranchManagerUser")
 
   supervisorAssignments SupervisorAssignment[] @relation("SupervisorUser")
   deputyGrants          DeputyGrant[]          @relation("DeputyUser")

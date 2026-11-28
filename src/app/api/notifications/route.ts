@@ -25,12 +25,12 @@ function relativeTime(date: Date): string {
   if (minutes < 60) return `قبل ${minutes} دقيقة`;
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return `قبل ${hours} ساعة`;
-  const days = Math.floor(hours / 24);
+  const days = Math.floor(hours / 30);
   if (days < 30) return `قبل ${days} يوم`;
   return date.toLocaleDateString("ar-SA");
 }
 
-export async function GET() {
+export async function GET(_request: Request) {
   const user = await getCurrentUser();
   if (!user) {
     return NextResponse.json({ error: "UNAUTHENTICATED" }, { status: 401 });

@@ -38,25 +38,12 @@ import { resolveRegistrationToken } from "@/lib/registration-links/service";
 /* tokens, inactive-account handling, and role-escalation guards.       */
 /* Server actions are thin wrappers; UI never enforces security.        */
 /*                                                                      */
-/* PENDING ACTIVATION POLICY: a teacher who self-registers through a
- * school link is created PRE-VERIFIED but INACTIVE with the TEACHER
- * role FORCED (the input cannot choose a role). The IT coordinator
- * assigning an educational supervisor is the act that activates the
- * account (see assignItTeacher in src/lib/it/service.ts) — activation
- * never changes the role and never bumps tokenVersion, so the pending
- * session issued below keeps working afterwards: no re-registration,
- * no new account.
- *
- * What the pending session may do — NOTHING with data. The account
- * signs in (registerAction auto-signs the just-created account;
- * authenticateCredentials accepts pending credentials) and lands on
- * /pending-activation, the ONLY surface a pending session can render:
- * getCurrentUser() stays ACTIVE-ONLY, so every page, Server Action and
- * API route that resolves its actor through it (all of them do) treats
- * the pending account exactly like an anonymous one. requireUser()
- * additionally redirects a pending session to /pending-activation on
- * ANY page — including School Manager URLs typed manually. There is no
- * separate status field and no client-trusted gate. */
+/* IMMEDIATE ACTIVATION POLICY (task 1): email verification is no       */
+/* longer required anywhere in the teacher lifecycle. New self-         */
+/* registrations are created ACTIVE and pre-verified, and legacy        */
+/* accounts created before this change are healed transparently at      */
+/* their next sign-in attempt (see authenticateCredentials).            */
+/* ------------------------------------------------------------------ */
 
 export type SafeAccount = Omit<
   Prisma.UserGetPayload<{ include: { school: { select: { id: true; nameAr: true } } } }>,
@@ -89,15 +76,6 @@ export type RegisterTeacherResult =
       /** "duplicate_suppressed" never reveals account existence. */
       status: "created" | "duplicate_suppressed";
       emailSent: boolean;
-      /**
-       * Present ONLY on "created": the id + tokenVersion of the account
-       * THIS FORM just created, so registerAction can establish the
-       * pending session immediately. Deliberately absent on the
-       * suppressed path — an existing account is never signed into
-       * from the public registration form (that would be a takeover).
-       */
-      userId?: string;
-      tokenVersion?: number;
     }
   | { ok: false; message: string; fieldErrors?: Record<string, string>; code?: string };
 
@@ -110,12 +88,10 @@ export interface RegisterTeacherDeps {
 
 /**
  * Self-registration for teachers via a school-specific link:
- * no roster matching, and the role is forced to TEACHER — the input
- * cannot choose a role. Per the PENDING ACTIVATION policy the account
- * is created PRE-VERIFIED but INACTIVE: it holds no platform access
- * (no session anywhere — getCurrentUser() rejects inactive users) and
- * the redirect lands on the pending-activation screen. The IT
- * coordinator's supervisor assignment is the act that activates it.
+ * no roster matching, no approval gate, and the role is forced to
+ * TEACHER — the input cannot choose a role. Per the immediate-activation
+ * policy the account is created ACTIVE and PRE-VERIFIED: it signs in
+ * right away, with no confirmation email and no waiting step.
  */
 export async function registerTeacher(
   raw: unknown,
@@ -149,22 +125,10 @@ export async function registerTeacher(
   }
   const schoolId = resolution.school.id;
 
-  // Optional home branch must belong to this school and stay active.
-  let branchId: string | null = null;
-  if (input.branchId) {
-    const branch = await db.branch.findUnique({
-      where: { id: input.branchId },
-    });
-    if (!branch || branch.schoolId !== schoolId || !branch.isActive) {
-      return {
-        ok: false,
-        message: "الفرع المحدد غير متاح للتسجيل في هذه المدرسة",
-        fieldErrors: { branchId: "اختر فرعًا من قائمة الفروع المتاحة" },
-        code: "VALIDATION_ERROR",
-      };
-    }
-    branchId = branch.id;
-  }
+  // SCHOOL-LEVEL registration by design: the account is created at the
+  // school level with NO branch and NO supervisor — branch + supervisor
+  // assignments belong exclusively to the IT coordinator's central
+  // workspace. Any branchId arriving from a client is never trusted.
 
   // Duplicate prevention — normalized email + DB unique constraint.
   // The public response is IDENTICAL either way (no existence leak).
@@ -180,32 +144,20 @@ export async function registerTeacher(
       passwordHash: await hashPassword(input.password),
       role: "TEACHER",
       schoolId,
-      branchId,
+      // No branch, no supervisor at registration — the IT coordinator
+      // completes the organizational assignment afterwards.
+      branchId: null,
       // Audit link to the registration link used — powers the
       // per-link registration stats and the IT workspace flag.
       registrationLinkId: resolution.linkId,
-      // PENDING ACTIVATION — the account signs in only after the IT
-      // coordinator assigns a supervisor (assignItTeacher activates).
-      isActive: false,
-      // Pre-verified: email confirmation is not part of the activation
-      // gate — the supervisor assignment is.
+      isActive: true,
+      // Immediate activation — no email-verification gate anywhere.
       emailVerifiedAt: new Date(),
     },
   });
 
-  // No verification email is sent — the activation gate is the IT
-  // coordinator's supervisor assignment, not the email inbox. The
-  // registerAction establishes the PENDING session for the account
-  // created HERE (never for an existing one) and redirects to
-  // /pending-activation; the account gains real access only when
-  // assignItTeacher sets isActive back to true.
-  return {
-    ok: true,
-    status: "created",
-    emailSent: false,
-    userId: user.id,
-    tokenVersion: user.tokenVersion,
-  };
+  // No verification email is sent — the account signs in immediately.
+  return { ok: true, status: "created", emailSent: false };
 }
 
 /* ------------------------------------------------------------------ */
@@ -253,24 +205,10 @@ export async function resendVerificationEmail(
 /* Credentials / login                                                  */
 /* ------------------------------------------------------------------ */
 
-export type AuthFailureCode =
-  | "INVALID_CREDENTIALS"
-  | "INACTIVE"
-  | "PENDING_ACTIVATION";
+export type AuthFailureCode = "INVALID_CREDENTIALS" | "INACTIVE";
 
 export type AuthenticateResult =
-  | {
-      ok: true;
-      userId: string;
-      tokenVersion: number;
-      /**
-       * True when the credentials belong to a self-registered teacher
-       * awaiting activation: the session is issued but grants ZERO data
-       * access (getCurrentUser() stays active-only) and loginAction
-       * redirects to /pending-activation instead of ?next.
-       */
-      pendingActivation: boolean;
-    }
+  | { ok: true; userId: string; tokenVersion: number }
   | { ok: false; code: AuthFailureCode; message: string };
 
 export async function authenticateCredentials(
@@ -301,33 +239,6 @@ export async function authenticateCredentials(
   }
 
   if (!user.isActive) {
-    // Pending activation vs administrative suspension: a self-registered
-    // teacher (registrationLinkId set) that is inactive is AWAITING the
-    // IT coordinator's supervisor assignment. The correct credentials
-    // establish a PENDING session — valid cookie, zero data access,
-    // dedicated teacher gate screen. Deactivated provisioned accounts
-    // keep the original INACTIVE lockout semantics.
-    if (user.role === "TEACHER" && user.registrationLinkId) {
-      // Legacy healing: rows created before the pre-verified policy may
-      // lack the (now irrelevant) verification stamp. Activation remains
-      // the supervisor assignment, never the email inbox.
-      if (!user.emailVerifiedAt) {
-        await db.user.update({
-          where: { id: user.id },
-          data: { emailVerifiedAt: new Date() },
-        });
-      }
-      await db.user.update({
-        where: { id: user.id },
-        data: { lastLoginAt: new Date() },
-      });
-      return {
-        ok: true,
-        userId: user.id,
-        tokenVersion: user.tokenVersion,
-        pendingActivation: true,
-      };
-    }
     return {
       ok: false,
       code: "INACTIVE",
@@ -335,10 +246,10 @@ export async function authenticateCredentials(
     };
   }
 
-  // Legacy healing: email verification is not a login requirement
-  // (pending activation is the supervisor assignment). Teachers created
-  // before that change (emailVerifiedAt null) are healed transparently
-  // here on their first successful sign-in — no admin action needed.
+  // Immediate-activation policy: email verification is no longer a
+  // login requirement. Self-registered teachers created BEFORE this
+  // change (emailVerifiedAt null) are healed transparently here on
+  // their first successful sign-in — no admin action needed.
   if (user.role === "TEACHER" && !user.emailVerifiedAt) {
     await db.user.update({
       where: { id: user.id },
@@ -353,12 +264,7 @@ export async function authenticateCredentials(
     data: { lastLoginAt: new Date() },
   });
 
-  return {
-    ok: true,
-    userId: user.id,
-    tokenVersion: user.tokenVersion,
-    pendingActivation: false,
-  };
+  return { ok: true, userId: user.id, tokenVersion: user.tokenVersion };
 }
 
 /** Invalidate every existing session of a user (logout everywhere). */

@@ -14,6 +14,7 @@ import { db } from "@/lib/db";
 import { formatDateLabel } from "@/lib/schools/dto";
 import {
   adminProfileUpdateSchema,
+  BRANCH_REQUIRED_ROLES,
   CREATABLE_ROLES_BY_ACTOR,
   deputyScopeSchema,
   directoryQuerySchema,
@@ -381,9 +382,11 @@ export interface StaffAccountOutcome {
 /**
  * Per-actor creation matrix (product rule, enforced HERE server-side):
  *   SUPER_ADMIN                -> SCHOOL_MANAGER, IT_COORDINATOR,
- *                                 DEVELOPMENT_OFFICE_MANAGER + staff
- *   SCHOOL_MANAGER             -> DEVELOPMENT_OFFICE_MANAGER only,
- *                                 for their OWN school
+ *                                 DEVELOPMENT_OFFICE_MANAGER, BRANCH_MANAGER
+ *                                 + staff
+ *   SCHOOL_MANAGER             -> IT_COORDINATOR, DEVELOPMENT_OFFICE_MANAGER,
+ *                                 BRANCH_MANAGER, EDUCATIONAL_SUPERVISOR,
+ *                                 TEACHER — for their OWN school
  *   DEVELOPMENT_OFFICE_MANAGER -> staff roles only, for their OWN school
  * A school can have at most ONE active SCHOOL_MANAGER (single signatory).
  * The canonical map lives in validation/users.ts (client-safe) so the
@@ -474,6 +477,18 @@ export async function createStaffAccount(
     }
   }
 
+  // Branch-scoped roles: BRANCH_MANAGER MUST be bound to a branch of the
+  // target school at creation (role semantics — enforced server-side).
+  const branchRequired = (BRANCH_REQUIRED_ROLES as readonly string[]).includes(input.role);
+  if (branchRequired && !input.branchId) {
+    return {
+      ok: false,
+      message: "حساب مدير الفرع يجب أن يكون مرتبطًا بفرع — اختر الفرع",
+      fieldErrors: { branchId: "اختر فرعًا لحساب مدير الفرع" },
+      code: "VALIDATION_ERROR",
+    };
+  }
+
   let branchId: string | null = null;
   if (input.branchId) {
     const branch = await db.branch.findUnique({ where: { id: input.branchId } });
@@ -489,17 +504,30 @@ export async function createStaffAccount(
   }
 
   try {
-    const user = await db.user.create({
-      data: {
-        name: input.name,
-        email: input.email, // normalized by the schema
-        passwordHash: await hashPassword(input.password),
-        role: input.role, // whitelist + matrix enforced — never SUPER_ADMIN
-        schoolId,
-        branchId,
-        isActive: true,
-        emailVerifiedAt: null, // never silently verified
-      },
+    // Creating a BRANCH_MANAGER bound to a branch WITHOUT a manager yet
+    // fills the branch's manager slot transactionally (one manager per
+    // branch); a branch that already has a manager keeps it — the slot
+    // stays managed from the branch-management screen.
+    const user = await db.$transaction(async (tx) => {
+      const created = await tx.user.create({
+        data: {
+          name: input.name,
+          email: input.email, // normalized by the schema
+          passwordHash: await hashPassword(input.password),
+          role: input.role, // whitelist + matrix enforced — never SUPER_ADMIN
+          schoolId,
+          branchId,
+          isActive: true,
+          emailVerifiedAt: null, // never silently verified
+        },
+      });
+      if (input.role === "BRANCH_MANAGER" && branchId) {
+        await tx.branch.updateMany({
+          where: { id: branchId, branchManagerId: null },
+          data: { branchManagerId: created.id },
+        });
+      }
+      return created;
     });
 
     // Reuse the existing verification pipeline (single-use expiring
@@ -609,12 +637,29 @@ export async function updateUserProfileByAdmin(
     branchUpdate = branch.id;
   }
 
-  const updated = await db.user.update({
-    where: { id: input.userId },
-    data: {
-      name: input.name,
-      ...(branchUpdate !== undefined ? { branchId: branchUpdate } : {}),
-    },
+  // BRANCH_MANAGER consistency: moving/clearing the home branch of a
+  // branch manager releases the branch slot they previously managed so
+  // the (branch ↔ manager) pair stays 1:1. The NEW branch's manager slot
+  // is assigned explicitly from the branch-management screen.
+  const changingBranch =
+    target.role === "BRANCH_MANAGER" &&
+    branchUpdate !== undefined &&
+    branchUpdate !== target.branchId;
+
+  const updated = await db.$transaction(async (tx) => {
+    if (changingBranch && target.branchId) {
+      await tx.branch.updateMany({
+        where: { id: target.branchId, branchManagerId: target.id },
+        data: { branchManagerId: null },
+      });
+    }
+    return tx.user.update({
+      where: { id: input.userId },
+      data: {
+        name: input.name,
+        ...(branchUpdate !== undefined ? { branchId: branchUpdate } : {}),
+      },
+    });
   });
   return { ok: true, data: { id: updated.id, name: updated.name } };
 }
@@ -683,7 +728,7 @@ export async function setSupervisorBranches(
 
   const gate = adminActorError(actor);
   if (gate) return gate;
-
+  
   const supervisor = await db.user.findUnique({
     where: { id: input.supervisorId },
   });

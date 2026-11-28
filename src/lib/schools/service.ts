@@ -1,19 +1,23 @@
 import { Prisma } from "@prisma/client";
 
 import {
-  platformOnlyError,
   requireAdminContext,
+  schoolScopeError,
   type AdminContext,
 } from "@/lib/auth/dev-admin";
 import { db } from "@/lib/db";
 import {
   createBranchSchema,
   createSchoolSchema,
+  gendersToCsv,
   normalizeName,
   resolveSlug,
+  stagesToCsv,
   updateBranchSchema,
   updateSchoolSchema,
   zodFieldErrors,
+  type BranchGender,
+  type BranchStage,
   type ServiceResult,
 } from "@/lib/validation/schools";
 
@@ -26,7 +30,7 @@ export type SchoolWithBranchCount = Prisma.SchoolGetPayload<{
 }>;
 
 export type SchoolDetail = Prisma.SchoolGetPayload<{
-  include: { branches: true };
+  include: { branches: { include: { branchManager: { select: { name: true } } } } };
 }>;
 
 export interface SchoolsMetrics {
@@ -48,12 +52,17 @@ export async function listSchools(): Promise<SchoolWithBranchCount[]> {
   });
 }
 
-/** One school with its branches — or null when the id does not exist. */
+/** One school with its branches (incl. each branch's manager) — or null. */
 export async function getSchoolDetail(id: string): Promise<SchoolDetail | null> {
   if (!id) return null;
   return db.school.findUnique({
     where: { id },
-    include: { branches: { orderBy: { createdAt: "asc" } } },
+    include: {
+      branches: {
+        orderBy: { createdAt: "asc" },
+        include: { branchManager: { select: { name: true } } },
+      },
+    },
   });
 }
 
@@ -233,10 +242,9 @@ export async function updateSchool(
 
 /**
  * Deactivate/activate a school. Permanent deletion is intentionally not
- * offered here: schools may own branches (and, in later phases, teachers,
+ * offered: schools may own branches (and, in later phases, teachers,
  * programs and certificates) — deactivation preserves history and
- * referential integrity (whole-tenant deletion lives in
- * src/lib/schools/delete.ts and stays SUPER_ADMIN-only as well).
+ * referential integrity.
  */
 export async function setSchoolActive(
   schoolId: string,
@@ -274,21 +282,44 @@ export async function setSchoolActive(
   }
 }
 
+/**
+ * The ACTIVE BRANCH_MANAGER accounts of ONE school — the manager
+ * picklist in the branch-management dialog (school-scoped read).
+ */
+export async function listBranchManagersOfSchool(schoolId: string) {
+  return db.user.findMany({
+    where: { schoolId, role: "BRANCH_MANAGER", isActive: true },
+    select: { id: true, name: true },
+    orderBy: { name: "asc" },
+  });
+}
+
 /* ----------------------------- Branches --------------------------- */
 
-/*
- * The branch management surface is a PLATFORM-OWNER module: the sidebar
- * section is restricted to SUPER_ADMIN, the /schools pages are
- * server-guarded, and every branch mutation below re-checks the role
- * server-side via platformOnlyError (src/lib/auth/dev-admin.ts) — so a
- * forged payload from a school-level account can never reach a branch
- * row, and no cross-school (schoolId, branchId) pair can be smuggled
- * through either.
+/**
+ * Merge the multi-select stages checklist with the legacy single-stage
+ * field and require at least ONE stage. The legacy `stage` field is kept
+ * in the schema for backward compatibility with older callers; when both
+ * arrive, the checklist wins and the legacy value is merged in.
+ * Returns an Arabic field error when the result is empty.
  */
+function resolveStages(
+  input: { stages?: BranchStage[]; stage?: BranchStage }
+): { stages: BranchStage[]; error?: string } {
+  const merged = [...(input.stages ?? [])];
+  if (input.stage && !merged.includes(input.stage)) merged.push(input.stage);
+  if (merged.length === 0) {
+    return { stages: [], error: "اختر مرحلة تعليمية واحدة على الأقل للفرع" };
+  }
+  return { stages: merged };
+}
 
 /**
  * Create a branch. The school must exist (never trust a client-provided
  * school id) and the branch name must be unique within that school.
+ * Classifications arrive as MULTI-SELECT lists (stages 1..3, genders
+ * 0..2) and persist as canonical CSV columns; the legacy `stage` column
+ * stays in sync (first stage) for existing readers.
  */
 export async function createBranch(
   raw: unknown,
@@ -309,9 +340,19 @@ export async function createBranch(
 
   const input = parsed.data;
 
-  // Platform-owner gate: only SUPER_ADMIN may manage branches.
-  const scope = platformOnlyError(ctx);
+  // Tenant isolation: office managers may only manage their own school.
+  const scope = schoolScopeError(ctx, input.schoolId);
   if (scope) return scope;
+
+  const stages = resolveStages(input);
+  if (stages.error) {
+    return {
+      ok: false,
+      message: stages.error,
+      fieldErrors: { stages: stages.error },
+      code: "VALIDATION_ERROR",
+    };
+  }
 
   const school = await db.school.findUnique({ where: { id: input.schoolId } });
   if (!school) {
@@ -335,6 +376,15 @@ export async function createBranch(
     };
   }
 
+  // Optional branch manager — must be a BRANCH_MANAGER of THIS school.
+  if (input.branchManagerId) {
+    const managerError = await branchManagerAssignmentError(
+      input.branchManagerId,
+      input.schoolId
+    );
+    if (managerError) return managerError;
+  }
+
   try {
     const branch = await db.branch.create({
       data: {
@@ -342,11 +392,21 @@ export async function createBranch(
         nameAr: input.nameAr,
         nameEn: input.nameEn ?? null,
         nameNorm,
-        stage: input.stage,
+        stage: stages.stages[0],
+        stagesCsv: stagesToCsv(stages.stages),
+        gendersCsv: gendersToCsv(input.genders),
+        branchManagerId: input.branchManagerId ?? null,
         isActive: input.isActive,
       },
       include: { school: true },
     });
+    // Keep the manager's home branch consistent with the managed branch.
+    if (input.branchManagerId) {
+      await db.user.update({
+        where: { id: input.branchManagerId },
+        data: { branchId: branch.id },
+      });
+    }
     return { ok: true, data: branch };
   } catch (error) {
     const unique = handleUniqueViolation(error);
@@ -358,7 +418,10 @@ export async function createBranch(
 /**
  * Update a branch. Validates that the branch exists AND belongs to the
  * school passed by the caller — cross-school access is rejected with an
- * explicit error, never silently scoped.
+ * explicit error, never silently scoped. Classifications are multi-select
+ * (stages 1..3 + genders 0..2) persisted as CSV; branch-manager updates
+ * follow the "absent = keep, empty = clear, id = assign" contract and
+ * run in a transaction with the manager's home-branch consistency write.
  */
 export async function updateBranch(
   raw: unknown,
@@ -378,8 +441,9 @@ export async function updateBranch(
 
   const input = parsed.data;
 
-  // Platform-owner gate: only SUPER_ADMIN may manage branches.
-  const scope = platformOnlyError(ctx);
+  // Tenant isolation: cross-school branch access is rejected here even
+  // if the (schoolId, branchId) pair happens to be consistent.
+  const scope = schoolScopeError(ctx, input.schoolId);
   if (scope) return scope;
 
   const branch = await db.branch.findUnique({ where: { id: input.branchId } });
@@ -391,6 +455,16 @@ export async function updateBranch(
       ok: false,
       message: "الفرع لا ينتمي إلى هذه المدرسة — تم رفض العملية",
       code: "RELATION_ERROR",
+    };
+  }
+
+  const stages = resolveStages(input);
+  if (stages.error) {
+    return {
+      ok: false,
+      message: stages.error,
+      fieldErrors: { stages: stages.error },
+      code: "VALIDATION_ERROR",
     };
   }
 
@@ -407,16 +481,62 @@ export async function updateBranch(
     };
   }
 
+  // Branch manager semantics: undefined = keep; "" = clear; id = assign.
+  let managerUpdate: string | null | undefined;
+  if (input.branchManagerId === undefined) {
+    managerUpdate = undefined;
+  } else if (input.branchManagerId === "") {
+    managerUpdate = null;
+  } else {
+    const managerError = await branchManagerAssignmentError(
+      input.branchManagerId,
+      input.schoolId
+    );
+    if (managerError) return managerError;
+    managerUpdate = input.branchManagerId;
+  }
+
   try {
-    const updated = await db.branch.update({
-      where: { id: input.branchId },
-      data: {
-        nameAr: input.nameAr,
-        nameEn: input.nameEn ?? null,
-        nameNorm,
-        stage: input.stage,
-      },
-      include: { school: true },
+    const updated = await db.$transaction(async (tx) => {
+      // Re-point the manager's home branch + release any branch they
+      // previously managed so the (branch ↔ manager) pair stays 1:1.
+      if (managerUpdate !== undefined) {
+        if (managerUpdate) {
+          await tx.branch.updateMany({
+            where: { branchManagerId: managerUpdate, id: { not: branch.id } },
+            data: { branchManagerId: null },
+          });
+        }
+        const currentManagerId = branch.branchManagerId;
+        if (currentManagerId && currentManagerId !== managerUpdate) {
+          await tx.user.updateMany({
+            where: { id: currentManagerId, branchId: branch.id },
+            data: { branchId: null },
+          });
+        }
+      }
+      const row = await tx.branch.update({
+        where: { id: input.branchId },
+        data: {
+          nameAr: input.nameAr,
+          nameEn: input.nameEn ?? null,
+          nameNorm,
+          stage: stages.stages[0],
+          stagesCsv: stagesToCsv(stages.stages),
+          gendersCsv: gendersToCsv(input.genders),
+          ...(managerUpdate !== undefined
+            ? { branchManagerId: managerUpdate }
+            : {}),
+        },
+        include: { school: true },
+      });
+      if (managerUpdate) {
+        await tx.user.update({
+          where: { id: managerUpdate },
+          data: { branchId: branch.id },
+        });
+      }
+      return row;
     });
     return { ok: true, data: updated };
   } catch (error) {
@@ -424,6 +544,103 @@ export async function updateBranch(
     if (unique) return unique;
     return { ok: false, message: "تعذر تحديث الفرع — حدث خطأ غير متوقع" };
   }
+}
+
+/**
+ * Shared validation for a branch-manager assignment target: the user
+ * must exist, be a BRANCH_MANAGER, and belong to the target school.
+ * Cross-school or wrong-role assignments are rejected explicitly.
+ */
+async function branchManagerAssignmentError(
+  managerUserId: string,
+  schoolId: string
+): Promise<ServiceResult<never> | null> {
+  const manager = await db.user.findUnique({
+    where: { id: managerUserId },
+    select: { id: true, role: true, schoolId: true },
+  });
+  if (!manager || manager.role !== "BRANCH_MANAGER" || manager.schoolId !== schoolId) {
+    return {
+      ok: false,
+      message: "مدير الفرع المختار غير صالح — اختر حساب مدير فرع تابعًا لنفس المدرسة",
+      fieldErrors: { branchManagerId: "اختر مدير فرع من حسابات هذه المدرسة" },
+      code: "RELATION_ERROR",
+    };
+  }
+  return null;
+}
+
+/**
+ * Assign (or clear) a branch's BRANCH_MANAGER — dedicated action used by
+ * the school-manager UI. Transactional with the manager's home-branch
+ * consistency: the manager's branchId points at THIS branch and any
+ * branch they previously managed is released (one branch per manager).
+ */
+export async function setBranchManager(
+  schoolId: string,
+  branchId: string,
+  managerUserId: string | null,
+  actor?: AdminContext
+): Promise<ServiceResult<Prisma.BranchGetPayload<{ include: { school: true } }>>> {
+  const ctx = actor ?? (await requireAdminContext());
+
+  if (!schoolId || !branchId) {
+    return {
+      ok: false,
+      message: "معرّفا المدرسة والفرع مطلوبان",
+      code: "VALIDATION_ERROR",
+    };
+  }
+
+  const scope = schoolScopeError(ctx, schoolId);
+  if (scope) return scope;
+
+  const branch = await db.branch.findUnique({ where: { id: branchId } });
+  if (!branch) {
+    return { ok: false, message: "الفرع غير موجود", code: "NOT_FOUND" };
+  }
+  if (branch.schoolId !== schoolId) {
+    return {
+      ok: false,
+      message: "الفرع لا ينتمي إلى هذه المدرسة — تم رفض العملية",
+      code: "RELATION_ERROR",
+    };
+  }
+
+  if (managerUserId) {
+    const managerError = await branchManagerAssignmentError(managerUserId, schoolId);
+    if (managerError) return managerError;
+  }
+
+  const updated = await db.$transaction(async (tx) => {
+    if (managerUserId) {
+      await tx.branch.updateMany({
+        where: { branchManagerId: managerUserId, id: { not: branch.id } },
+        data: { branchManagerId: null },
+      });
+    }
+    const currentManagerId = branch.branchManagerId;
+    if (currentManagerId && currentManagerId !== managerUserId) {
+      await tx.user.updateMany({
+        where: { id: currentManagerId, branchId: branch.id },
+        data: { branchId: null },
+      });
+    }
+    const row = await tx.branch.update({
+      where: { id: branch.id },
+      data: { branchManagerId: managerUserId },
+      include: { school: true },
+    });
+    if (managerUserId) {
+      await tx.user.update({
+        where: { id: managerUserId },
+        data: { branchId: branch.id },
+      });
+    }
+    return row;
+  });
+
+  return { ok: true, data: updated };
 }
 
 /**
@@ -446,8 +663,7 @@ export async function setBranchActive(
     };
   }
 
-  // Platform-owner gate: only SUPER_ADMIN may manage branches.
-  const scope = platformOnlyError(ctx);
+  const scope = schoolScopeError(ctx, schoolId);
   if (scope) return scope;
 
   const branch = await db.branch.findUnique({ where: { id: branchId } });

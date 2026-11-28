@@ -14,6 +14,7 @@ import {
   MessageSquare,
   MonitorPlay,
   Palette,
+  School as SchoolIcon,
   Settings,
   ShieldCheck,
   TrendingUp,
@@ -161,6 +162,24 @@ export const navItems: NavItem[] = [
     href: "/deputy-overview",
     description: "المدارس والفروع الممنوحة لك للاطلاع فقط مع مؤشراتها.",
     icon: Eye,
+    plannedFeatures: [],
+  },
+  {
+    id: "branch-dashboard",
+    label: "لوحة الفرع",
+    href: "/branch",
+    description:
+      "مؤشرات فرعك: المعلمون والمشرفون المرتبطون والساعات التدريبية والشهادات — نطاق فرعك فقط.",
+    icon: SchoolIcon,
+    plannedFeatures: [],
+  },
+  {
+    id: "branch-users",
+    label: "مستخدمو الفرع",
+    href: "/branch/users",
+    description:
+      "معلمو فرعك ومشرفوه التربويون — قوائم حقيقية من قاعدة البيانات داخل نطاق فرعك فقط.",
+    icon: Users,
     plannedFeatures: [],
   },
   {
@@ -343,6 +362,8 @@ const DEFAULT_NAV_GROUPS: NavGroupDef[] = [
       "academy",
       "schools",
       "school-branding",
+      "branch-dashboard",
+      "branch-users",
       "users",
       "school-users",
       "registration-links",

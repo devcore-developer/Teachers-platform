@@ -64,6 +64,11 @@ export function StaffCreateForm({
     createStaffAccountAction,
     null
   );
+  // The role select is controlled so the branch field can react: a
+  // BRANCH_MANAGER account MUST be bound to a branch (server-enforced;
+  // this hint keeps the form honest client-side too).
+  const [selectedRole, setSelectedRole] = React.useState<string>("");
+  const branchRequired = selectedRole === "BRANCH_MANAGER";
 
   return (
     <SectionCard
@@ -133,7 +138,11 @@ export function StaffCreateForm({
 
           <div className="space-y-1.5">
             <Label htmlFor="staff-role">الدور</Label>
-            <Select name="role" required>
+            <Select
+              name="role"
+              required
+              onValueChange={(value) => setSelectedRole(value)}
+            >
               <SelectTrigger id="staff-role" className="w-full">
                 <SelectValue placeholder="اختر الدور" />
               </SelectTrigger>
@@ -179,11 +188,22 @@ export function StaffCreateForm({
           )}
 
           <div className="space-y-1.5">
-            <Label htmlFor="staff-branch">الفرع (اختياري)</Label>
+            <Label htmlFor="staff-branch">
+              الفرع
+              {branchRequired ? (
+                <span className="ms-1 text-xs font-bold text-destructive">
+                  (مطلوب لمدير الفرع)
+                </span>
+              ) : (
+                <span className="ms-1 text-xs font-normal text-muted-foreground">
+                  (اختياري)
+                </span>
+              )}
+            </Label>
             {branches.length > 0 ? (
-              <Select name="branchId">
+              <Select name="branchId" required={branchRequired}>
                 <SelectTrigger id="staff-branch" className="w-full">
-                  <SelectValue placeholder="بدون فرع" />
+                  <SelectValue placeholder={branchRequired ? "اختر الفرع" : "بدون فرع"} />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="none">بدون فرع</SelectItem>
@@ -200,6 +220,11 @@ export function StaffCreateForm({
                 value={isSuperAdmin ? "تُعرض فروع المدرسة بعد اختيارها" : "لا توجد فروع بعد"}
                 disabled
               />
+            )}
+            {branchRequired && branches.length === 0 && (
+              <p className="text-xs font-semibold text-destructive">
+                حساب مدير الفرع يتطلب فرعًا — أنشئ فرعًا أولًا من إدارة المدارس
+              </p>
             )}
             {state?.fieldErrors?.branchId && (
               <p className="text-xs font-semibold text-destructive">

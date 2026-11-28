@@ -20,6 +20,72 @@ export function branchStageLabel(stage: string): string {
   return BRANCH_STAGE_LABELS[stage as BranchStage] ?? stage;
 }
 
+/**
+ * Multi-branch classifications — GENDER axis. Independent from the
+ * stage axis: a branch may carry any combination (e.g. primary+boys,
+ * primary+middle+secondary+girls). Canonical keys validated with Zod
+ * on every write; Arabic labels are UI-only.
+ */
+export const BRANCH_GENDERS = ["boys", "girls"] as const;
+
+export type BranchGender = (typeof BRANCH_GENDERS)[number];
+
+export const BRANCH_GENDER_LABELS: Record<BranchGender, string> = {
+  boys: "بنين",
+  girls: "بنات",
+};
+
+export function branchGenderLabel(gender: string): string {
+  return BRANCH_GENDER_LABELS[gender as BranchGender] ?? gender;
+}
+
+/* ------------------------------------------------------------------ */
+/* Classification CSV helpers (persistent multi-select representation)  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Serialize a validated key set into the canonical CSV form stored in
+ * `Branch.stagesCsv` / `Branch.gendersCsv`: deduplicated, ordered by the
+ * canonical key order (stable comparisons + easy reporting) and joined
+ * with ",". Empty input → "" (no classification selected).
+ */
+function classificationCsv<K extends string>(
+  keys: readonly K[],
+  order: readonly K[]
+): string {
+  const set = new Set(keys);
+  return order.filter((key) => set.has(key)).join(",");
+}
+
+/** Parse a stored CSV back into canonical-ordered keys (safe on junk). */
+export function parseClassificationCsv<K extends string>(
+  raw: string | null | undefined,
+  order: readonly K[]
+): K[] {
+  const set = new Set((raw ?? "").split(",").map((v) => v.trim()));
+  return order.filter((key) => set.has(key));
+}
+
+/** Canonical-ordered, deduplicated stage CSV for persistence. */
+export function stagesToCsv(stages: readonly BranchStage[]): string {
+  return classificationCsv(stages, BRANCH_STAGES);
+}
+
+/** Canonical-ordered, deduplicated gender CSV for persistence. */
+export function gendersToCsv(genders: readonly BranchGender[]): string {
+  return classificationCsv(genders, BRANCH_GENDERS);
+}
+
+/** Arabic label list for a stored stages CSV — e.g. «ابتدائي، متوسط». */
+export function stagesCsvLabels(raw: string | null | undefined): string[] {
+  return parseClassificationCsv(raw, BRANCH_STAGES).map(branchStageLabel);
+}
+
+/** Arabic label list for a stored genders CSV — e.g. «بنين، بنات». */
+export function gendersCsvLabels(raw: string | null | undefined): string[] {
+  return parseClassificationCsv(raw, BRANCH_GENDERS).map(branchGenderLabel);
+}
+
 /* ------------------------------------------------------------------ */
 /* Normalization helpers                                               */
 /* ------------------------------------------------------------------ */
@@ -149,11 +215,49 @@ export type UpdateSchoolInput = z.infer<typeof updateSchoolSchema>;
 /* Branch schemas                                                      */
 /* ------------------------------------------------------------------ */
 
+/**
+ * Multi-select classification checklists. `stages` (1..3) replaces the
+ * legacy single `stage`; a legacy single-stage payload is still accepted
+ * through the optional `stage` field and merged server-side so existing
+ * callers/tests never break. `genders` (0..2) is the new independent
+ * axis. Values are canonical keys validated here and serialized to CSV
+ * by the service layer (see stagesToCsv/gendersToCsv).
+ */
+const stagesField = z
+  .array(z.enum(BRANCH_STAGES, { message: "قيمة مرحلة تعليمية غير صالحة" }), {
+    message: "قائمة المراحل غير صالحة",
+  })
+  .max(BRANCH_STAGES.length, "قائمة المراحل تحتوي قيمًا زائدة");
+
+const gendersField = z
+  .array(z.enum(BRANCH_GENDERS, { message: "قيمة تصنيف غير صالحة" }), {
+    message: "قائمة التصنيفات غير صالحة",
+  })
+  .max(BRANCH_GENDERS.length, "قائمة التصنيفات تحتوي قيمًا زائدة")
+  .default([]);
+
+/** Shared legacy single-stage field (merged with `stages` server-side). */
+const legacyStageField = z
+  .enum(BRANCH_STAGES, { message: "المرحلة التعليمية غير صالحة" })
+  .optional();
+
 export const createBranchSchema = z.object({
   schoolId: z.string().min(1, "معرّف المدرسة مطلوب"),
   nameAr: nameArField,
   nameEn: nameEnField,
-  stage: z.enum(BRANCH_STAGES, { message: "المرحلة التعليمية مطلوبة" }),
+  /** Multi-select educational stages (checklist) — 1..3 values. */
+  stages: stagesField.optional(),
+  /** Legacy single stage — accepted and merged for backward compatibility. */
+  stage: legacyStageField,
+  /** Multi-select gender classifications (checklist) — 0..2 values. */
+  genders: gendersField,
+  /** Optional branch manager (BRANCH_MANAGER user of the same school). */
+  branchManagerId: z
+    .string()
+    .trim()
+    .max(64)
+    .optional()
+    .transform((v) => (v && v.length > 0 ? v : undefined)),
   isActive: isActiveField,
 });
 
@@ -162,7 +266,18 @@ export const updateBranchSchema = z.object({
   branchId: z.string().min(1, "معرّف الفرع مطلوب"),
   nameAr: nameArField,
   nameEn: nameEnField,
-  stage: z.enum(BRANCH_STAGES, { message: "المرحلة التعليمية مطلوبة" }),
+  /** Multi-select educational stages (checklist) — 1..3 values. */
+  stages: stagesField.optional(),
+  /** Legacy single stage — accepted and merged for backward compatibility. */
+  stage: legacyStageField,
+  /** Multi-select gender classifications (checklist) — 0..2 values. */
+  genders: gendersField,
+  /**
+   * Branch manager update semantics mirror branchId in profile edits:
+   * undefined = keep the current manager (field absent); "" = clear;
+   * id = assign this BRANCH_MANAGER user (validated same-school).
+   */
+  branchManagerId: z.string().trim().max(64).optional(),
 });
 
 export type CreateBranchInput = z.infer<typeof createBranchSchema>;

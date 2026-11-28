@@ -1,21 +1,19 @@
-// ======================================================================
-// src/app/actions/schools.ts  (معدّل — الملف كامل)
-// ======================================================================
 "use server";
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
+import { deleteSchool, type SchoolDeletionSummary } from "@/lib/schools/delete";
 import {
   createBranch,
   createSchool,
   setBranchActive,
+  setBranchManager,
   setSchoolActive,
   updateBranch,
   updateSchool,
   type SchoolWithBranchCount,
 } from "@/lib/schools/service";
-import { deleteSchool, type SchoolDeletionSummary } from "@/lib/schools/delete";
 import type { ServiceResult } from "@/lib/validation/schools";
 
 /* ------------------------------------------------------------------ */
@@ -74,10 +72,7 @@ export async function updateSchoolAction(
   return result;
 }
 
-/**
- * Activate/deactivate a school — the non-destructive alternative to
- * deleteSchoolAction below (deactivation preserves history).
- */
+/** Activate/deactivate a school (non-destructive toggle). */
 export async function setSchoolActiveAction(
   schoolId: string,
   isActive: boolean
@@ -87,36 +82,34 @@ export async function setSchoolActiveAction(
   return result;
 }
 
-/**
- * PERMANENTLY delete ONE school with ALL of its dependent data —
- * SUPER_ADMIN only, enforced again inside the service on every call
- * (the typed school name in the dialog is a client-side safeguard only).
- *
- * The deletion itself runs in a single transaction inside
- * src/lib/schools/delete.ts; this wrapper only adds cache invalidation
- * (the school detail page 404s naturally after refresh).
- */
-export async function deleteSchoolAction(
-  schoolId: string
-): Promise<ServiceResult<SchoolDeletionSummary>> {
-  const result = await deleteSchool(schoolId);
-  if (result.ok) revalidateSchoolPaths(schoolId);
-  return result;
-}
-
 /* ----------------------------- Branches --------------------------- */
 
 export type BranchMutationState = ServiceResult<unknown> | null;
+
+/**
+ * The multi-select classification checklist posts its checked values as
+ * repeated `stages` / `genders` fields; getAll collects them in order.
+ * The legacy single `stage` field is no longer sent by the UI.
+ */
+function checklistValues(formData: FormData, key: string): string[] {
+  return formData
+    .getAll(key)
+    .map((value) => String(value))
+    .filter((value) => value.length > 0);
+}
 
 export async function createBranchAction(
   schoolId: string,
   formData: FormData
 ): Promise<BranchMutationState> {
+  const managerRaw = String(formData.get("branchManagerId") ?? "");
   const payload = {
     schoolId,
     nameAr: String(formData.get("nameAr") ?? ""),
     nameEn: String(formData.get("nameEn") ?? ""),
-    stage: String(formData.get("stage") ?? ""),
+    stages: checklistValues(formData, "stages"),
+    genders: checklistValues(formData, "genders"),
+    branchManagerId: managerRaw === "none" ? "" : managerRaw,
     isActive: formData.get("isActive") === "on",
   };
 
@@ -129,12 +122,19 @@ export async function updateBranchAction(
   schoolId: string,
   formData: FormData
 ): Promise<BranchMutationState> {
+  // The dialog's "بدون مدير" option posts the "none" sentinel — map it
+  // to the schema's "" (clear). Any real id assigns that manager; the
+  // dialog always posts the current manager as the default, so leaving
+  // it untouched keeps the existing assignment.
+  const managerRaw = String(formData.get("branchManagerId") ?? "");
   const payload = {
     schoolId,
     branchId: String(formData.get("branchId") ?? ""),
     nameAr: String(formData.get("nameAr") ?? ""),
     nameEn: String(formData.get("nameEn") ?? ""),
-    stage: String(formData.get("stage") ?? ""),
+    stages: checklistValues(formData, "stages"),
+    genders: checklistValues(formData, "genders"),
+    branchManagerId: managerRaw === "none" ? "" : managerRaw,
   };
 
   const result = await updateBranch(payload);
@@ -149,5 +149,37 @@ export async function setBranchActiveAction(
 ): Promise<BranchMutationState> {
   const result = await setBranchActive(schoolId, branchId, isActive);
   if (result.ok) revalidateSchoolPaths(schoolId);
+  return result;
+}
+
+/** Assign (or clear) a branch's BRANCH_MANAGER — school-manager action. */
+export async function setBranchManagerAction(
+  schoolId: string,
+  branchId: string,
+  managerUserId: string | null
+): Promise<BranchMutationState> {
+  const result = await setBranchManager(schoolId, branchId, managerUserId);
+  if (result.ok) revalidateSchoolPaths(schoolId);
+  return result;
+}
+
+/* ---------------- Permanent deletion (destructive) ---------------- */
+
+/**
+ * PERMANENTLY delete ONE school with ALL of its dependent data
+ * (accounts, courses, exams, assignments, certificates, surveys,
+ * follow-ups, archives, storage files). SUPER_ADMIN-only — the role is
+ * re-verified server-side inside the service (requireAdminContext);
+ * the dialog's typed-name confirmation is a client-side guard only.
+ * Thin wrapper: every rule lives in src/lib/schools/delete.ts.
+ */
+export async function deleteSchoolAction(
+  schoolId: string
+): Promise<ServiceResult<SchoolDeletionSummary>> {
+  const result = await deleteSchool(schoolId);
+  if (result.ok) {
+    revalidatePath("/schools");
+    revalidatePath("/");
+  }
   return result;
 }

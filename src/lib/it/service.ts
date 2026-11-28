@@ -1,6 +1,7 @@
 import { db } from "@/lib/db";
 
 import type { ItCoordinatorContext } from "@/lib/auth/dev-admin";
+import { supervisorEligibleForBranch } from "@/lib/branches/service";
 import { issuePasswordResetToken } from "@/lib/auth/one-time-tokens";
 import {
   buildPasswordResetEmail,
@@ -47,6 +48,8 @@ export interface ItTeacherRow {
   name: string;
   email: string;
   branchName: string | null;
+  /** Current branch binding id (null = school-level, awaiting branch). */
+  branchId: string | null;
   isActive: boolean;
   isVerified: boolean;
   /** Account created through a school self-registration link. */
@@ -60,16 +63,34 @@ export interface ItTeacherRow {
   /** Assignment audit — the coordinator/admin who wrote it (null for
    * legacy/imported rows; always set for IT-workspace writes). */
   supervisorAssignedBy: string | null;
+  /**
+   * Multi-branch feature — the Branch Manager RESOLVED through the
+   * teacher's branch (teacher → branch → manager). Never stored per
+   * teacher; null while the branch is unassigned or managerless.
+   */
+  branchManagerName: string | null;
+  /** True when BOTH organizational anchors are set (branch + supervisor). */
+  assignmentComplete: boolean;
+}
+
+/** A supervisor option with its branch-coverage scope (eligibility hints). */
+export interface ItSupervisorOption {
+  id: string;
+  name: string;
+  /** Covered branch ids; empty = eligible across the whole school. */
+  branchIds: string[];
 }
 
 export interface ItWorkspaceData {
   rows: ItTeacherRow[];
-  supervisors: { id: string; name: string }[];
+  supervisors: ItSupervisorOption[];
   branches: { id: string; nameAr: string }[];
   total: number;
   page: number;
   pageCount: number;
   pageSize: number;
+  /** Teachers missing a branch OR a supervisor (the actionable queue). */
+  awaitingCount: number;
 }
 
 export interface ItDashboardStats {
@@ -78,6 +99,8 @@ export interface ItDashboardStats {
   assignedActive: number;
   unassignedActive: number;
   recoveryLinks24h: number;
+  /** Teachers missing a branch OR an Educational Supervisor assignment. */
+  awaitingAssignment: number;
 }
 
 /* ------------------------------------------------------------------ */
@@ -85,10 +108,17 @@ export interface ItDashboardStats {
 /* ------------------------------------------------------------------ */
 
 /**
- * Teachers of the coordinator's school with their current supervisor,
- * filterable by free text / branch / assignment status and paginated.
- * The school scope is FORCED from the context — a tampered filter can
- * never widen the result beyond the coordinator's own school.
+ * Teachers of the coordinator's school with their current branch,
+ * supervisor and RESOLVED branch manager, filterable by free text /
+ * branch / assignment status and paginated. The school scope is FORCED
+ * from the context — a tampered filter can never widen the result
+ * beyond the coordinator's own school.
+ *
+ * Status filter semantics:
+ *   ASSIGNED — has an explicit Educational Supervisor assignment;
+ *   UNASSIGNED — has no explicit supervisor assignment;
+ *   AWAITING  — missing a branch OR a supervisor (the actionable queue:
+ *               the two-part assignment this workspace owns).
  */
 export async function listItWorkspace(
   ctx: ItCoordinatorContext,
@@ -123,25 +153,49 @@ export async function listItWorkspace(
     ...(query.status === "UNASSIGNED"
       ? { teacherSupervision: { is: null } }
       : {}),
+    // AWAITING cannot be expressed as a single WHERE branch reliably for
+    // pagination, so the count + rows are filtered post-query below.
   };
 
-  const [total, teachers, supervisors, branches] = await Promise.all([
-    db.user.count({ where }),
-    db.user.findMany({
-      where,
-      include: {
-        branch: { select: { id: true, nameAr: true } },
-        teacherSupervision: {
+  // The AWAITING status needs the full (filtered) set to count and slice
+  // in memory; other statuses stay DB-paginated as before.
+  const fetchAll = query.status === "AWAITING";
+
+  const [totalRaw, teachers, supervisors, branches, coverage] = await Promise.all([
+    fetchAll ? db.user.count({ where: { schoolId: ctx.schoolId, role: "TEACHER" } }) : db.user.count({ where }),
+    fetchAll
+      ? db.user.findMany({
+          where: { schoolId: ctx.schoolId, role: "TEACHER" },
           include: {
-            supervisor: { select: { id: true, name: true } },
-            assignedBy: { select: { name: true } },
+            branch: {
+              select: { id: true, nameAr: true, branchManager: { select: { name: true } } },
+            },
+            teacherSupervision: {
+              include: {
+                supervisor: { select: { id: true, name: true } },
+                assignedBy: { select: { name: true } },
+              },
+            },
           },
-        },
-      },
-      orderBy: { name: "asc" },
-      skip: (query.page - 1) * IT_PAGE_SIZE,
-      take: IT_PAGE_SIZE,
-    }),
+          orderBy: { name: "asc" },
+        })
+      : db.user.findMany({
+          where,
+          include: {
+            branch: {
+              select: { id: true, nameAr: true, branchManager: { select: { name: true } } },
+            },
+            teacherSupervision: {
+              include: {
+                supervisor: { select: { id: true, name: true } },
+                assignedBy: { select: { name: true } },
+              },
+            },
+          },
+          orderBy: { name: "asc" },
+          skip: (query.page - 1) * IT_PAGE_SIZE,
+          take: IT_PAGE_SIZE,
+        }),
     db.user.findMany({
       where: {
         schoolId: ctx.schoolId,
@@ -156,18 +210,52 @@ export async function listItWorkspace(
       select: { id: true, nameAr: true },
       orderBy: { createdAt: "asc" },
     }),
+    db.supervisorAssignment.findMany({
+      where: { schoolId: ctx.schoolId },
+      select: { supervisorId: true, branchId: true },
+    }),
   ]);
 
+  const awaitingFilter = (teacher: (typeof teachers)[number]): boolean =>
+    !teacher.branchId || teacher.teacherSupervision === null;
+
+  const filtered = fetchAll ? teachers.filter(awaitingFilter) : teachers;
+  const total = fetchAll ? filtered.length : totalRaw;
   const pageCount = Math.max(1, Math.ceil(total / IT_PAGE_SIZE));
+  const pageRows = fetchAll
+    ? filtered.slice((query.page - 1) * IT_PAGE_SIZE, query.page * IT_PAGE_SIZE)
+    : filtered;
+
+  // Awaiting counter — real count over the whole school (independent of
+  // the current filter) so the queue badge stays honest on every page.
+  const awaitingCount = fetchAll
+    ? filtered.length
+    : await db.user.count({
+        where: {
+          schoolId: ctx.schoolId,
+          role: "TEACHER",
+          OR: [{ branchId: null }, { teacherSupervision: { is: null } }],
+        },
+      });
+
+  // Supervisors with their coverage scope so the UI can prefer eligible
+  // options per branch (server re-validates eligibility on save anyway).
+  const coverageBySupervisor = new Map<string, string[]>();
+  for (const row of coverage) {
+    const list = coverageBySupervisor.get(row.supervisorId) ?? [];
+    list.push(row.branchId);
+    coverageBySupervisor.set(row.supervisorId, list);
+  }
 
   return {
     ok: true,
     data: {
-      rows: teachers.map((teacher) => ({
+      rows: pageRows.map((teacher) => ({
         id: teacher.id,
         name: teacher.name,
         email: teacher.email,
         branchName: teacher.branch?.nameAr ?? null,
+        branchId: teacher.branchId,
         isActive: teacher.isActive,
         isVerified: teacher.emailVerifiedAt !== null,
         viaRegistrationLink: teacher.registrationLinkId !== null,
@@ -175,13 +263,20 @@ export async function listItWorkspace(
         supervisor: teacher.teacherSupervision?.supervisor ?? null,
         supervisorAssignedAt: teacher.teacherSupervision?.updatedAt ?? null,
         supervisorAssignedBy: teacher.teacherSupervision?.assignedBy?.name ?? null,
+        branchManagerName: teacher.branch?.branchManager?.name ?? null,
+        assignmentComplete: Boolean(teacher.branchId) && teacher.teacherSupervision !== null,
       })),
-      supervisors,
+      supervisors: supervisors.map((supervisor) => ({
+        id: supervisor.id,
+        name: supervisor.name,
+        branchIds: coverageBySupervisor.get(supervisor.id) ?? [],
+      })),
       branches,
       total,
       page: Math.min(query.page, pageCount),
       pageCount,
       pageSize: IT_PAGE_SIZE,
+      awaitingCount,
     },
   };
 }
@@ -191,11 +286,24 @@ export async function listItWorkspace(
 /* ------------------------------------------------------------------ */
 
 /**
- * Assign (or transfer) a teacher to a supervisor. Both accounts must
- * belong to the coordinator's OWN school; the teacher must be a
- * TEACHER and the target an ACTIVE EDUCATIONAL_SUPERVISOR. The change
- * runs in a transaction — the previous row (unique per teacher) is
- * replaced, so the former supervisor loses explicit access immediately.
+ * Assign (or transfer) a teacher to BOTH organizational anchors in one
+ * transaction: a branch AND an Educational Supervisor. Every id is
+ * re-validated against the coordinator's OWN school:
+ *   - the teacher must be a TEACHER of the school;
+ *   - the branch must be an ACTIVE branch of the school;
+ *   - the supervisor must be an ACTIVE EDUCATIONAL_SUPERVISOR of the
+ *     school AND eligible for the branch per the existing organizational
+ *     rule (explicit coverage when coverage rows exist — see
+ *     supervisorEligibleForBranch in the branches service).
+ * The previous supervisor row (unique per teacher) is replaced, so the
+ * former supervisor loses explicit access immediately. The Branch
+ * Manager is NEVER written here — it is derived through the branch
+ * (teacher → branch → branch.branchManager), so reassigning a branch
+ * re-resolves the manager automatically with no redundant copies.
+ *
+ * Returns the resolved branch manager name so the UI can show the
+ * organizational chain the assignment produced (or null when the branch
+ * has no manager yet — handled honestly, never fabricated).
  */
 export async function assignItTeacher(
   ctx: ItCoordinatorContext,
@@ -203,9 +311,9 @@ export async function assignItTeacher(
 ): Promise<
   ItServiceResult<{
     teacherId: string;
+    branchId: string;
     supervisorId: string;
-    /** True when this assignment ALSO activated a pending account. */
-    activated: boolean;
+    branchManagerName: string | null;
   }>
 > {
   const parsed = itAssignTeacherSchema.safeParse(raw);
@@ -219,15 +327,28 @@ export async function assignItTeacher(
   }
   const input = parsed.data;
 
-  const [teacher, supervisor] = await Promise.all([
+  const [teacher, supervisor, branch] = await Promise.all([
     db.user.findUnique({ where: { id: input.teacherId } }),
     db.user.findUnique({ where: { id: input.supervisorId } }),
+    db.branch.findUnique({ where: { id: input.branchId } }),
   ]);
 
   if (!teacher || teacher.role !== "TEACHER" || teacher.schoolId !== ctx.schoolId) {
     return {
       ok: false,
       message: "المعلم غير موجود داخل مدرستك — العملية مرفوضة",
+      code: "NOT_FOUND",
+    };
+  }
+  if (
+    !branch ||
+    branch.schoolId !== ctx.schoolId ||
+    !branch.isActive
+  ) {
+    return {
+      ok: false,
+      message: "الفرع المختار غير متاح داخل مدرستك — العملية مرفوضة",
+      fieldErrors: { branchId: "اختر فرعًا نشطًا من فروع مدرستك" },
       code: "NOT_FOUND",
     };
   }
@@ -239,6 +360,7 @@ export async function assignItTeacher(
     return {
       ok: false,
       message: "المشرف المختار غير موجود داخل مدرستك — العملية مرفوضة",
+      fieldErrors: { supervisorId: "اختر مشرفًا من مشرفي مدرستك" },
       code: "NOT_FOUND",
     };
   }
@@ -246,16 +368,26 @@ export async function assignItTeacher(
     return {
       ok: false,
       message: "حساب المشرف المختار موقوف — اختر مشرفًا نشطًا",
+      fieldErrors: { supervisorId: "اختر مشرفًا نشطًا" },
       code: "FORBIDDEN",
     };
   }
 
-  // PENDING ACTIVATION: a self-registered teacher arrives inactive.
-  // Completing the supervisor assignment IS the activation act — the
-  // same transaction re-activates the account so the teacher can sign
-  // in ONLY after a supervisor is explicitly assigned. Transferring an
-  // already-active teacher is unaffected (idempotent update).
-  const pendingActivation = !teacher.isActive;
+  // Existing organizational eligibility rule — same-school + coverage.
+  const eligible = await supervisorEligibleForBranch(
+    supervisor.id,
+    ctx.schoolId,
+    branch.id
+  );
+  if (!eligible) {
+    return {
+      ok: false,
+      message:
+        "المشرف المختار غير ممنوح تغطية هذا الفرع وفق تنظيم المدرسة — اختر مشرفًا مؤهلًا",
+      fieldErrors: { supervisorId: "المشرف غير مؤهل لهذا الفرع" },
+      code: "FORBIDDEN",
+    };
+  }
 
   await db.$transaction(async (tx) => {
     await tx.teacherSupervisorAssignment.deleteMany({
@@ -270,20 +402,24 @@ export async function assignItTeacher(
         assignedById: ctx.id,
       },
     });
-    if (pendingActivation) {
-      await tx.user.update({
-        where: { id: teacher.id },
-        data: { isActive: true },
-      });
-    }
+    // The branch binding lives on the teacher row (single source of the
+    // branch relationship — the manager derives from it, never copied).
+    await tx.user.update({
+      where: { id: teacher.id },
+      data: { branchId: branch.id },
+    });
   });
 
   return {
     ok: true,
     data: {
       teacherId: teacher.id,
+      branchId: branch.id,
       supervisorId: supervisor.id,
-      activated: pendingActivation,
+      branchManagerName: branch.branchManagerId ? (await db.user.findUnique({
+        where: { id: branch.branchManagerId },
+        select: { name: true },
+      }))?.name ?? null : null,
     },
   };
 }
@@ -413,16 +549,6 @@ export async function issueItRecoveryLink(
     };
   }
   if (!teacher.isActive) {
-    // Distinguish pending-activation (self-registered, awaiting the
-    // supervisor assignment) from an administratively suspended account.
-    if (teacher.registrationLinkId) {
-      return {
-        ok: false,
-        message:
-          "حساب هذا المعلم قيد التفعيل — يُفعّل تلقائيًا عند إسناده إلى مشرف تربوي من شاشة الإسناد",
-        code: "FORBIDDEN",
-      };
-    }
     return {
       ok: false,
       message: "حساب هذا المعلم موقوف — تفعيل الحساب يتم من إدارة المدرسة أولًا",
@@ -476,7 +602,7 @@ export async function getItDashboardStats(
 ): Promise<ItDashboardStats> {
   const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
 
-  const [teachersActive, supervisorsActive, assignedActive, recoveryLinks24h] =
+  const [teachersActive, supervisorsActive, assignedActive, recoveryLinks24h, awaitingAssignment] =
     await Promise.all([
       db.user.count({
         where: { schoolId, role: "TEACHER", isActive: true },
@@ -497,6 +623,15 @@ export async function getItDashboardStats(
           user: { schoolId, role: "TEACHER" },
         },
       }),
+      // Teachers missing a branch OR a supervisor — the assignment queue.
+      db.user.count({
+        where: {
+          schoolId,
+          role: "TEACHER",
+          isActive: true,
+          OR: [{ branchId: null }, { teacherSupervision: { is: null } }],
+        },
+      }),
     ]);
 
   return {
@@ -505,5 +640,6 @@ export async function getItDashboardStats(
     assignedActive,
     unassignedActive: Math.max(0, teachersActive - assignedActive),
     recoveryLinks24h,
+    awaitingAssignment,
   };
 }

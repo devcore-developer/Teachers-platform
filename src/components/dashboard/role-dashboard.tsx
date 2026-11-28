@@ -248,19 +248,23 @@ export async function RoleDashboard({ user }: { user: SafeUser }) {
             </span>
             <span className="min-w-0 leading-tight">
               <span className="block text-xs font-medium text-muted-foreground">
-                حالة الإسناد
+                حالة الإسناد التنظيمي
               </span>
               <span className="mt-1 block">
-                <StatusBadge tone={profile?.supervisor ? "success" : "warning"}>
-                  {profile?.supervisor
-                    ? `مسند إلى ${profile.supervisor.name}`
-                    : "بانتظار إسناد مشرف تربوي"}
+                <StatusBadge
+                  tone={profile?.branch?.nameAr && profile?.supervisor ? "success" : "warning"}
+                >
+                  {profile?.branch?.nameAr && profile?.supervisor
+                    ? "إسناد كامل — فرع ومشرف"
+                    : profile?.branch?.nameAr
+                      ? `الفرع: ${profile.branch.nameAr} — بانتظار إسناد المشرف`
+                      : "بانتظار إسناد الفرع والمشرف"}
                 </StatusBadge>
               </span>
-              {!profile?.supervisor && (
+              {(!profile?.branch?.nameAr || !profile?.supervisor) && (
                 <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">
-                  سيُسند إليك المشرف التربوي من تقنية المعلومات في مدرستك —
-                  حسابك مسجل وموثّق ولن يتأثر بالانتظار.
+                  يُسندك منسق تقنية المعلومات في مدرستك إلى فرعك ومشرفك التربوي —
+                  حسابك مسجل ونشط ولن يتأثر بالانتظار.
                 </span>
               )}
             </span>

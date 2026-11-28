@@ -1,4 +1,4 @@
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 import { CalendarDays, Hash, Landmark, Palette, RefreshCw } from "lucide-react";
 
 import { PageHeader } from "@/components/layout/page-header";
@@ -7,13 +7,15 @@ import { SchoolForm } from "@/components/schools/school-form";
 import { SchoolStatusToggle } from "@/components/schools/school-status-toggle";
 import { SectionCard } from "@/components/platform/section-card";
 import { StatusBadge } from "@/components/platform/status-badge";
+import { requireUser } from "@/lib/auth/session";
 import {
   toBranchListItem,
   toSchoolListItem,
 } from "@/lib/schools/dto";
-import { getSchoolDetail } from "@/lib/schools/service";
-import { requireUser } from "@/lib/auth/session";
-import { canManagePlatform } from "@/lib/auth/roles";
+import {
+  getSchoolDetail,
+  listBranchManagersOfSchool,
+} from "@/lib/schools/service";
 
 export const metadata = {
   title: "تفاصيل المدرسة",
@@ -26,21 +28,25 @@ interface SchoolDetailsPageProps {
 export default async function SchoolDetailsPage({
   params,
 }: SchoolDetailsPageProps) {
-  // SERVER-SIDE GUARD — school details (identity + branches manager) are
-  // a platform-owner surface: only SUPER_ADMIN may open this page, even
-  // by direct URL or by cycling school ids. The guard runs BEFORE the
-  // school lookup, so a foreign school's very existence is never
-  // disclosed to an unauthorized role (unknown ids 404 for SUPER_ADMIN
-  // only). The branch mutations behind BranchesManager re-verify the
-  // role again inside the schools service on every call.
-  const user = await requireUser("/schools");
-  if (!canManagePlatform(user.role)) redirect("/forbidden");
-
   const { id } = await params;
   const school = await getSchoolDetail(id);
 
   // Never render another school's data — an unknown id is a hard 404.
   if (!school) notFound();
+
+  // School-level tenant isolation (mandatory): only the administrative
+  // trio may open school details at all — SUPER_ADMIN sees any school,
+  // the office/school managers only THEIR OWN school. Everyone else
+  // (and any cross-school id) is a hard 404 — never another school's
+  // data. (The mutations behind this page were already fail-closed;
+  // this closes the read side of the same surface.)
+  const viewer = await requireUser();
+  const isPlatformAdmin = viewer.role === "SUPER_ADMIN";
+  const isOwnSchoolAdmin =
+    (viewer.role === "DEVELOPMENT_OFFICE_MANAGER" ||
+      viewer.role === "SCHOOL_MANAGER") &&
+    viewer.schoolId === school.id;
+  if (!isPlatformAdmin && !isOwnSchoolAdmin) notFound();
 
   const schoolDto = toSchoolListItem(school);
   const branchDtos = school.branches.map(toBranchListItem);
@@ -161,7 +167,11 @@ export default async function SchoolDetailsPage({
 
       {/* Branches */}
       <div className="mt-6">
-        <BranchesManager schoolId={schoolDto.id} branches={branchDtos} />
+        <BranchesManager
+          schoolId={schoolDto.id}
+          branches={branchDtos}
+          managers={await listBranchManagersOfSchool(schoolDto.id)}
+        />
       </div>
     </div>
   );

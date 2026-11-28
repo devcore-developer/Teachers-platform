@@ -180,36 +180,13 @@ export const CERT_RECIPIENT_LABEL_AR = "المعلم / المعلمة:";
 export const CERT_COMPLETION_STATEMENT_AR =
   "وذلك لإتمامه/إتمامها بنجاح متطلبات البرنامج التدريبي:";
 
+/** Professional-development statement (school name appended dynamically). */
+export const CERT_PD_STATEMENT_AR =
+  "ضمن برامج التطوير المهني المقدمة عبر منصة منارة";
+
 /** English institutional names for the header columns. */
 export const DEV_OFFICE_NAME_EN = "Educational Development Office";
 export const PLATFORM_NAME_EN = "Manara Digital Training Platform";
 
 /** Deep institutional ink for the recipient name / body typography. */
 export const CERT_INK = "#102F55";
-
-/* ------------------------------------------------------------------ */
-/* Premium sheet — client-approved reference design (2026-11 wording)   */
-/*                                                                      */
-/* The sheet renders from THESE constants. The school name inside the   */
-/* attestation sentence is NEVER hardcoded: the sheet replaces the      */
-/* {school} placeholder with view.school.nameAr at render time.         */
-/* The legacy wording constants above are kept for any other surface.   */
-/* ------------------------------------------------------------------ */
-
-/** Letter-spaced gold English subtitle under the Arabic title. */
-export const CERT_TITLE_EN = "Certificate of Completion";
-
-/**
- * Attestation lead-in above the recipient name. «ب{school}» attaches
- * the preposition directly («بمدارس قرطبة الأهلية» when the School row
- * carries «مدارس قرطبة الأهلية»).
- */
-export const CERT_ATTEST_AR =
-  "يشهد مكتب التطوير التربوي ب{school} بأن المعلم / المعلمة";
-
-/** Completion assertion between the recipient name and the program. */
-export const CERT_ASSERT_AR =
-  "قد أتمّ / أتمّت بنجاح جميع متطلبات البرنامج التدريبي";
-
-/** Training surface printed in the information strip's third cell. */
-export const CERT_TRAINING_VENUE_AR = `منصة ${PLATFORM_NAME_AR} الرقمية`;

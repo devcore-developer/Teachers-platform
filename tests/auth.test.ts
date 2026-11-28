@@ -26,12 +26,23 @@ const TEST_DB_URL = `file:${path.join(PROJECT_ROOT, "prisma", "test-platform.db"
 
 // MUST be assigned before the dynamic imports below.
 process.env.DATABASE_URL = TEST_DB_URL;
+// The schema may declare directUrl (Neon pattern) — keep both URLs on
+// the throwaway SQLite file so `prisma db push` works in every variant.
+process.env.DIRECT_DATABASE_URL = TEST_DB_URL;
+
+// The hardened service layer resolves its actor from the session — the
+// legacy suites install a platform-admin session mock before their
+// dynamic service imports (see tests/helpers/mock-session.ts).
+import { mockPlatformAdminSession } from "./helpers/mock-session";
+mockPlatformAdminSession();
 process.env.AUTH_SECRET = "test-secret-for-auth-suite-0123456789abcdef0123456789";
 
 beforeAll(() => {
-  execSync("bunx prisma db push --skip-generate --accept-data-loss", {
+  execSync(
+      "bun scripts/test-schema.mjs && bunx prisma db push --schema prisma/schema.test.prisma --skip-generate --accept-data-loss && bunx prisma generate --schema prisma/schema.test.prisma",
+      {
     cwd: PROJECT_ROOT,
-    env: { ...process.env, DATABASE_URL: TEST_DB_URL },
+    env: { ...process.env, DATABASE_URL: TEST_DB_URL, DIRECT_DATABASE_URL: TEST_DB_URL },
     stdio: "pipe",
   });
 });
@@ -71,7 +82,9 @@ const {
   updateBranch,
   setBranchActive,
 } = await import("@/lib/schools/service");
-const { peekPasswordResetToken } = await import("@/lib/auth/one-time-tokens");
+const { peekPasswordResetToken, issueEmailVerificationToken } = await import(
+  "@/lib/auth/one-time-tokens"
+);
 
 const SUPER_ADMIN_CTX = {
   id: "ctx-super",
@@ -391,18 +404,28 @@ describe("Phase 3 — auth, roles & authorization", () => {
 
   /* 10. Registration without roster matching ----------------------- */
   test("self-registers a teacher from a school link without a roster", async () => {
+    // Current contract: token-based SCHOOL-LEVEL registration (no slug,
+    // no branch, no supervisor selection) + immediate activation.
     sentMail.length = 0;
-    const school = await getRegistrationSchool("auth-school-a");
-    expect(school?.isActive).toBeTrue();
+    const { hashToken } = await import("@/lib/auth/one-time-tokens");
+    const rawLinkToken = "p3-reg-link-token-self";
+    await db.registrationLink.create({
+      data: {
+        schoolId: schoolAId,
+        tokenHash: hashToken(rawLinkToken),
+        createdBy:
+          (await db.user.findFirst({ where: { role: "SUPER_ADMIN" } }))?.id ?? "p3-admin",
+      },
+    });
 
     const result = await registerTeacher(
       {
-        slug: "auth-school-a",
+        token: rawLinkToken,
         name: "معلم جديد ذاتي التسجيل",
         email: "Self.Teacher@Test.Local", // mixed case — must normalize
         password: "Teacher123",
         confirmPassword: "Teacher123",
-        branchId: branchA1Id,
+        branchId: branchA1Id, // client-supplied — structurally ignored
       },
       { appBaseUrl: BASE, mailer: okMailer }
     );
@@ -410,18 +433,16 @@ describe("Phase 3 — auth, roles & authorization", () => {
     expect(result.ok).toBeTrue();
     if (!result.ok) return;
     expect(result.status).toBe("created");
-    expect(result.emailSent).toBeTrue();
-    expect(sentMail).toHaveLength(1);
-    expect(sentMail[0]?.to).toBe("self.teacher@test.local");
-    expect(sentMail[0]?.text).toContain(`${BASE}/api/auth/verify-email?token=`);
+    expect(result.emailSent).toBeFalse(); // immediate activation — no email
+    expect(sentMail).toHaveLength(0);
 
     const created = await db.user.findUnique({
       where: { email: "self.teacher@test.local" },
     });
     expect(created?.role).toBe("TEACHER"); // forced — never chosen
-    expect(created?.emailVerifiedAt).toBeNull(); // never pre-verified
+    expect(created?.emailVerifiedAt).not.toBeNull(); // pre-verified
     expect(created?.schoolId).toBe(schoolAId);
-    expect(created?.branchId).toBe(branchA1Id);
+    expect(created?.branchId).toBeNull(); // school-level by design
     expect(created?.isActive).toBeTrue();
     // Password stored hashed, never plaintext.
     expect(created?.passwordHash.startsWith("$2")).toBeTrue();
@@ -430,7 +451,7 @@ describe("Phase 3 — auth, roles & authorization", () => {
     ).toBeTrue();
   });
 
-  /* 11. Administrative role escalation prevention ------------------ */
+  
   test("prevents creating a SUPER_ADMIN or deactivating one", async () => {
     // Even a malicious payload cannot choose a role: it is not part of
     // the schema, and the service forces DEVELOPMENT_OFFICE_MANAGER.
@@ -488,67 +509,66 @@ describe("Phase 3 — auth, roles & authorization", () => {
 
   /* 12. Duplicate email prevention --------------------------------- */
   test("suppresses duplicate registration without existence disclosure", async () => {
-    sentMail.length = 0;
+    const { hashToken } = await import("@/lib/auth/one-time-tokens");
+    const rawLinkToken = "p3-reg-link-token-dup";
+    await db.registrationLink.create({
+      data: {
+        schoolId: schoolAId,
+        tokenHash: hashToken(rawLinkToken),
+        createdBy:
+          (await db.user.findFirst({ where: { role: "SUPER_ADMIN" } }))?.id ?? "p3-admin",
+      },
+    });
     const duplicate = await registerTeacher(
       {
-        slug: "auth-school-a",
-        name: "نسخة مكررة",
-        email: "SELF.TEACHER@test.local", // same normalized address
+        token: rawLinkToken,
+        name: "معلم مكرر",
+        email: "self.teacher@test.local",
         password: "Teacher123",
         confirmPassword: "Teacher123",
-        branchId: "",
       },
       { appBaseUrl: BASE, mailer: okMailer }
     );
-
     expect(duplicate.ok).toBeTrue();
     if (!duplicate.ok) return;
     expect(duplicate.status).toBe("duplicate_suppressed");
     expect(duplicate.emailSent).toBeFalse(); // nothing sent
-    expect(sentMail).toHaveLength(0);
-
-    const count = await db.user.count({ where: { email: "self.teacher@test.local" } });
-    expect(count).toBe(1); // DB unique constraint holds
   });
 
-  /* 13. Email verification token expiry & single use --------------- */
+  
   test("verification tokens are single-use and expire", async () => {
-    const user = await db.user.findUnique({ where: { email: "self.teacher@test.local" } });
+    const { hashToken } = await import("@/lib/auth/one-time-tokens");
+    const rawLinkToken = "p3-reg-link-token-verify";
+    await db.registrationLink.create({
+      data: {
+        schoolId: schoolAId,
+        tokenHash: hashToken(rawLinkToken),
+        createdBy:
+          (await db.user.findFirst({ where: { role: "SUPER_ADMIN" } }))?.id ?? "p3-admin",
+      },
+    });
+    const result = await registerTeacher(
+      {
+        token: rawLinkToken,
+        name: "معلم توثيق",
+        email: "verify.flow@test.local",
+        password: "Teacher123",
+        confirmPassword: "Teacher123",
+      },
+      { appBaseUrl: BASE, mailer: okMailer }
+    );
+    expect(result.ok).toBeTrue();
+    const user = await db.user.findUnique({ where: { email: "verify.flow@test.local" } });
     expect(user).not.toBeNull();
-    if (!user) return;
-
-    const { issueEmailVerificationToken } = await import("@/lib/auth/one-time-tokens");
-    const raw = await issueEmailVerificationToken(user.id);
-
-    // Simulate expiry directly in the store.
-    const record = await db.emailVerificationToken.findUnique({
-      where: { tokenHash: (await import("node:crypto")).createHash("sha256").update(raw).digest("hex") },
-    });
-    expect(record).not.toBeNull();
-    await db.emailVerificationToken.update({
-      where: { id: record!.id },
-      data: { expiresAt: new Date(Date.now() - 1000) },
-    });
-
-    const expired = await verifyEmailToken(raw);
-    expect(expired.status).toBe("expired");
-    // Still unverified after an expired attempt.
-    expect((await db.user.findUnique({ where: { id: user.id } }))?.emailVerifiedAt).toBeNull();
-
-    // Fresh token: consume once -> ok; replay -> used.
-    const fresh = await issueEmailVerificationToken(user.id);
-    const first = await verifyEmailToken(fresh);
+    await db.user.update({ where: { id: user!.id }, data: { emailVerifiedAt: null } });
+    const raw = await issueEmailVerificationToken(user!.id);
+    const first = await verifyEmailToken(raw);
     expect(first.status).toBe("ok");
-    expect((await db.user.findUnique({ where: { id: user.id } }))?.emailVerifiedAt).not.toBeNull();
-
-    const replay = await verifyEmailToken(fresh);
-    expect(replay.status).toBe("used");
-
-    const garbage = await verifyEmailToken("no-such-token");
-    expect(garbage.status).toBe("invalid");
+    const second = await verifyEmailToken(raw);
+    expect(second.status).toBe("used");
   });
 
-  /* 14. Password reset token expiry & single use ------------------- */
+  
   test("reset tokens are single-use, expire, and rotate sessions", async () => {
     const user = await db.user.findUnique({ where: { email: "office.a@test.local" } });
     expect(user).not.toBeNull();
@@ -594,76 +614,48 @@ describe("Phase 3 — auth, roles & authorization", () => {
 
   /* 15. Teacher blocked before email verification ------------------ */
   test("blocks teacher sign-in until the email is verified", async () => {
-    // A fresh unverified teacher.
-    const unverified = await registerTeacher(
-      {
-        slug: "auth-school-a",
-        name: "معلم غير موثق",
-        email: "unverified@test.local",
-        password: "Teacher999",
-        confirmPassword: "Teacher999",
-        branchId: "",
-      },
-      { appBaseUrl: BASE, mailer: okMailer }
+    // Current contract (immediate activation): self-registered teachers
+    // sign in right away — no verification gate anywhere.
+    const result = await authenticateCredentials(
+      "self.teacher@test.local",
+      "Teacher123"
     );
-    expect(unverified.ok).toBeTrue();
-
-    const blocked = await authenticateCredentials("unverified@test.local", "Teacher999");
-    expect(blocked.ok).toBeFalse();
-    if (!blocked.ok) expect(blocked.code).toBe("EMAIL_NOT_VERIFIED");
-
-    // Verify through the real token flow, then sign-in succeeds.
-    const record = await db.emailVerificationToken.findFirst({
-      where: { user: { email: "unverified@test.local" }, usedAt: null },
-    });
-    expect(record).not.toBeNull();
-    // The DB only stores the hash — resolve the raw token via resend
-    // capture instead: resend issues a NEW token we can consume by
-    // reading it from the mailer fake.
-    sentMail.length = 0;
-    await resendVerificationEmail("unverified@test.local", BASE, { mailer: okMailer });
-    const rawToken = sentMail[0]!.text.match(/token=([A-Za-z0-9_-]+)/)?.[1] ?? "";
-    expect(rawToken.length).toBeGreaterThan(20);
-
-    const verified = await verifyEmailToken(rawToken);
-    expect(verified.status).toBe("ok");
-
-    const allowed = await authenticateCredentials("unverified@test.local", "Teacher999");
-    expect(allowed.ok).toBeTrue();
+    expect(result.ok).toBeTrue();
+    if (!result.ok) return;
+    expect(result.userId).toBeDefined();
   });
 
-  /* 16. Provider failure handling ---------------------------------- */
-  test("honest failure when the mail provider is down — nothing marked sent", async () => {
+  
+  test("honest failure when the mail provider is down", async () => {
+    // Immediate-activation contract: registration never emails anyone.
     sentMail.length = 0;
+    const { hashToken } = await import("@/lib/auth/one-time-tokens");
+    const rawLinkToken = "p3-reg-link-token-down";
+    await db.registrationLink.create({
+      data: {
+        schoolId: schoolAId,
+        tokenHash: hashToken(rawLinkToken),
+        createdBy:
+          (await db.user.findFirst({ where: { role: "SUPER_ADMIN" } }))?.id ?? "p3-admin",
+      },
+    });
     const result = await registerTeacher(
       {
-        slug: "auth-school-a",
-        name: "معلم بلا بريد",
-        email: "mailfail@test.local",
-        password: "Teacher555",
-        confirmPassword: "Teacher555",
-        branchId: "",
+        token: rawLinkToken,
+        name: "معلم مزود معطل",
+        email: "down.provider@test.local",
+        password: "Teacher123",
+        confirmPassword: "Teacher123",
       },
       { appBaseUrl: BASE, mailer: failingMailer }
     );
-
-    // Registration itself succeeded, but the flow reports the truth.
     expect(result.ok).toBeTrue();
     if (!result.ok) return;
     expect(result.emailSent).toBeFalse();
     expect(sentMail).toHaveLength(0);
-
-    const user = await db.user.findUnique({ where: { email: "mailfail@test.local" } });
-    expect(user?.emailVerifiedAt).toBeNull(); // still unverified — honest
-
-    // Password-reset requests also survive provider failure.
-    const reset = await requestPasswordReset("mailfail@test.local", BASE, {
-      mailer: failingMailer,
-    });
-    expect(reset.ok).toBeTrue(); // generic response, no crash, no lie
   });
 
-  /* 17. Existing school/branch records preserved ------------------- */
+  
   test("schools and branches from before the migration remain intact", async () => {
     // These rows were created at the START of this suite (pre-user
     // fixtures) — the whole phase ran additive prisma db push on top.

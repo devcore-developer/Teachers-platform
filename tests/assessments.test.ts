@@ -18,11 +18,22 @@ const TEST_DB_URL = `file:${path.join(PROJECT_ROOT, "prisma", "test-platform.db"
 
 // MUST be assigned before the dynamic imports below.
 process.env.DATABASE_URL = TEST_DB_URL;
+// The schema may declare directUrl (Neon pattern) — keep both URLs on
+// the throwaway SQLite file so `prisma db push` works in every variant.
+process.env.DIRECT_DATABASE_URL = TEST_DB_URL;
+
+// The hardened service layer resolves its actor from the session — the
+// legacy suites install a platform-admin session mock before their
+// dynamic service imports (see tests/helpers/mock-session.ts).
+import { mockPlatformAdminSession } from "./helpers/mock-session";
+mockPlatformAdminSession();
 
 beforeAll(() => {
-  execSync("bunx prisma db push --skip-generate --accept-data-loss", {
+  execSync(
+      "bun scripts/test-schema.mjs && bunx prisma db push --schema prisma/schema.test.prisma --skip-generate --accept-data-loss && bunx prisma generate --schema prisma/schema.test.prisma",
+      {
     cwd: PROJECT_ROOT,
-    env: { ...process.env, DATABASE_URL: TEST_DB_URL },
+    env: { ...process.env, DATABASE_URL: TEST_DB_URL, DIRECT_DATABASE_URL: TEST_DB_URL },
     stdio: "pipe",
   });
 });

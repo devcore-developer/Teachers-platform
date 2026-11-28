@@ -209,6 +209,15 @@ export interface CertificateView {
   trainingHours: number | null;
   /** The teacher's CURRENT explicit supervisor (live read). */
   supervisorName: string | null;
+  /** The teacher's branch name (live read; null while unassigned). */
+  branchName: string | null;
+  /**
+   * The Branch Manager resolved through the teacher's branch
+   * (teacher → branch → branchManager — live read). Null while the
+   * teacher has no branch or the branch has no manager — the sheet
+   * degrades honestly instead of showing a wrong name.
+   */
+  branchManagerName: string | null;
   issuerName: string | null;
   issuerRoleLabel: string | null;
   /** Signatory snapshot at issuance (school manager) — never recomputed. */
@@ -698,7 +707,7 @@ export async function issueCertificate(
     return certificateFail(
       `سبق إصدار شهادة لهذا المعلم عن هذا المحتوى (رقم: ${existing.certificateNumber})`,
       "ALREADY_ISSUED"
-          );
+    );
   }
 
   // Re-compute eligibility from real data — never trust the client.
@@ -737,10 +746,9 @@ export async function issueCertificate(
   const titleEn =
     input.titleEn ??
     (snapshot.titleEn ? `Certificate of Completion — ${snapshot.titleEn}` : null);
-  // No descriptive copy by default (removed from certificates by
-  // design) — only an explicitly provided, validated description is
-  // stored; the sheet itself renders title/recipient/course/QR only.
-  const descriptionAr = input.descriptionAr ?? null;
+  const descriptionAr =
+    input.descriptionAr ??
+    `تم استيفاء متطلبات ${typeLabel} وفق سجلات التدريب والتقييم في منصة منارة.`;
 
   const criteriaSnapshot = JSON.stringify({
     content: { type: snapshot.type, id: snapshot.id, title: snapshot.titleAr },
@@ -1090,6 +1098,16 @@ export async function getCertificateView(
           teacherSupervision: {
             include: { supervisor: { select: { id: true, name: true } } },
           },
+          // Multi-branch feature — the teacher's branch + its manager,
+          // resolved LIVE through the branch relationship (teacher →
+          // branch → branchManager). Never stored per-teacher, never
+          // client-supplied; null while unassigned/managerless.
+          branch: {
+            select: {
+              nameAr: true,
+              branchManager: { select: { name: true } },
+            },
+          },
         },
       },
       school: {
@@ -1188,6 +1206,11 @@ export async function getCertificateView(
             : null,
       trainingHours: row.course?.estimatedHours ?? null,
       supervisorName: row.teacher.teacherSupervision?.supervisor?.name ?? null,
+      // Multi-branch: branch name + manager resolved through the teacher's
+      // branch — shown on the sheet only when BOTH exist (never fabricated,
+      // never another branch's manager, never the school manager's name).
+      branchName: row.teacher.branch?.nameAr ?? null,
+      branchManagerName: row.teacher.branch?.branchManager?.name ?? null,
       issuerName: row.issuedBy?.name ?? null,
       issuerRoleLabel: row.issuerRoleLabel,
       schoolSignatoryName: row.schoolSignatoryName,

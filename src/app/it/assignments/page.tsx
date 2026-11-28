@@ -11,10 +11,12 @@ export const metadata = {
 export const dynamic = "force-dynamic";
 
 /**
- * IT coordinator — teacher↔supervisor assignment workspace. The context
- * (identity + school) comes from the session; listItWorkspace FORCES the
- * school scope server-side regardless of any filter tampering. Filters
- * travel as query params so the screen works without JavaScript.
+ * IT coordinator — the CENTRAL teacher assignment workspace. Each teacher
+ * is assigned BOTH organizational anchors in one confirmed action:
+ * a branch AND an Educational Supervisor. The context (identity + school)
+ * comes from the session; listItWorkspace and assignItTeacher FORCE the
+ * school scope server-side regardless of any filter or payload tampering.
+ * Filters travel as query params so the screen works without JavaScript.
  */
 export default async function ItAssignmentsPage({
   searchParams,
@@ -30,13 +32,13 @@ export default async function ItAssignmentsPage({
   const parsed = itTeacherQuerySchema.safeParse({
     q: first(params.q) ?? "",
     branchId: first(params.branchId) ?? "",
-    status: first(params.status) ?? "UNASSIGNED",
+    status: first(params.status) ?? "AWAITING",
     page: first(params.page) ?? "1",
   });
 
   const query = parsed.success
     ? parsed.data
-    : { status: "UNASSIGNED" as const, page: 1 };
+    : { status: "AWAITING" as const, page: 1 };
 
   const result = await listItWorkspace(ctx, query);
   const data = result.ok ? result.data : null;
@@ -44,8 +46,8 @@ export default async function ItAssignmentsPage({
   return (
     <div>
       <PageHeader
-        title="إسناد المعلمين إلى المشرفين"
-        description="قائمة المعلمين داخل مدرستك — إسناد ونقل وإزالة، كل عملية تتحقق من انتماء الطرفين لمدرستك على الخادم."
+        title="إسناد المعلمين (الفرع والمشرف)"
+        description="المسار المركزي لاستكمال تنظيم المعلمين المسجلين: اختر لكل معلم فرعه ومشرفه التربوي معًا واحفظ بضغطة واحدة — كل عملية تتحقق من انتماء المعلم والفرع والمشرف لمدرستك على الخادم، ومدير الفرع يُشتق تلقائيًا من الفرع المُسند."
         breadcrumbs={[
           { label: "الرئيسية" },
           { label: "تقنية المعلومات" },
@@ -57,7 +59,7 @@ export default async function ItAssignmentsPage({
         initial={{
           q: query.q ?? "",
           branchId: query.branchId ?? "",
-          status: query.status ?? "UNASSIGNED",
+          status: query.status ?? "AWAITING",
         }}
       />
     </div>

@@ -27,9 +27,11 @@ export interface ItActionState {
   /** Recovery only — honest delivery flag + masked address. */
   emailSent?: boolean;
   maskedEmail?: string;
-  /** Assignment only — ids of the affected pair. */
+  /** Assignment only — ids of the affected pair + the resolved manager. */
   teacherId?: string;
   supervisorId?: string;
+  branchId?: string;
+  branchManagerName?: string | null;
 }
 
 async function actor(): Promise<ItCoordinatorContext> {
@@ -51,6 +53,7 @@ export async function assignItTeacherAction(
 
   const result = await assignItTeacher(ctx, {
     teacherId: String(formData.get("teacherId") ?? ""),
+    branchId: String(formData.get("branchId") ?? ""),
     supervisorId: String(formData.get("supervisorId") ?? ""),
   });
 
@@ -62,13 +65,13 @@ export async function assignItTeacherAction(
 
   return {
     ok: true,
-    // Pending-activation accounts complete their activation HERE — say
-    // so explicitly when the assignment flipped an inactive account.
-    message: result.data.activated
-      ? "تم إسناد المعلم إلى المشرف التربوي بنجاح — وتم تفعيل حسابه، ويمكنه الآن تسجيل الدخول"
-      : "تم إسناد المعلم إلى المشرف التربوي بنجاح",
+    message: result.data.branchManagerName
+      ? `تم إسناد المعلم إلى الفرع والمشرف التربوي بنجاح — مدير فرعه: ${result.data.branchManagerName}`
+      : "تم إسناد المعلم إلى الفرع والمشرف التربوي بنجاح — الفرع الحالي بدون مدير معين بعد",
     teacherId: result.data.teacherId,
     supervisorId: result.data.supervisorId,
+    branchId: result.data.branchId,
+    branchManagerName: result.data.branchManagerName,
   };
 }
 

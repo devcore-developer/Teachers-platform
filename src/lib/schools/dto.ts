@@ -1,4 +1,4 @@
-import type { Branch, Prisma } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
 
 /* ------------------------------------------------------------------ */
 /* Serializable DTOs passed from server pages to client components.    */
@@ -23,7 +23,14 @@ export interface BranchListItem {
   id: string;
   nameAr: string;
   nameEn: string | null;
+  /** LEGACY single stage (stagesCsv[0]) — kept for existing readers. */
   stage: string;
+  /** Multi-select classifications (canonical CSV persisted columns). */
+  stagesCsv: string;
+  gendersCsv: string;
+  /** The branch's assigned manager — user id + display name (or nulls). */
+  branchManagerId: string | null;
+  branchManagerName: string | null;
   isActive: boolean;
   createdAtLabel: string;
 }
@@ -66,12 +73,18 @@ export function toSchoolListItem(school: SchoolSource): SchoolListItem {
   };
 }
 
-export function toBranchListItem(branch: Branch): BranchListItem {
+export function toBranchListItem(
+  branch: Prisma.BranchGetPayload<{ include: { branchManager: { select: { name: true } } } }>
+): BranchListItem {
   return {
     id: branch.id,
     nameAr: branch.nameAr,
     nameEn: branch.nameEn,
     stage: branch.stage,
+    stagesCsv: branch.stagesCsv,
+    gendersCsv: branch.gendersCsv,
+    branchManagerId: branch.branchManagerId,
+    branchManagerName: branch.branchManager?.name ?? null,
     isActive: branch.isActive,
     createdAtLabel: formatDateLabel(branch.createdAt),
   };

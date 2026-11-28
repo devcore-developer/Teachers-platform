@@ -29,13 +29,18 @@ const PROJECT_ROOT = path.join(import.meta.dir, "..");
 const TEST_DB_URL = `file:${path.join(PROJECT_ROOT, "prisma", "test-platform.db")}`;
 
 process.env.DATABASE_URL = TEST_DB_URL;
+// The schema may declare directUrl (Neon pattern) — keep both URLs on
+// the throwaway SQLite file so `prisma db push` works in every variant.
+process.env.DIRECT_DATABASE_URL = TEST_DB_URL;
 // Isolated storage root for this suite (set BEFORE the storage import).
 const storageRoot = mkdtempSync(path.join(os.tmpdir(), "p12-submission-storage-"));
 process.env.ASSIGNMENTS_STORAGE_DIR = storageRoot;
 
-execSync("bunx prisma db push --skip-generate --accept-data-loss", {
+execSync(
+      "bun scripts/test-schema.mjs && bunx prisma db push --schema prisma/schema.test.prisma --skip-generate --accept-data-loss && bunx prisma generate --schema prisma/schema.test.prisma",
+      {
   cwd: PROJECT_ROOT,
-  env: { ...process.env, DATABASE_URL: TEST_DB_URL },
+  env: { ...process.env, DATABASE_URL: TEST_DB_URL, DIRECT_DATABASE_URL: TEST_DB_URL },
   stdio: "pipe",
 });
 
@@ -322,8 +327,9 @@ describe("Phase 12 — API route authorization (mocked session identities)", () 
     currentUser = asMockUser(teacherA, "TEACHER", schoolAId);
     const response = await notificationsRoute.GET(new Request("http://localhost/api/notifications"));
     expect(response.status).toBe(200);
-    const payload = (await response.json()) as { data?: { items?: Array<{ id: string }> } };
-    const rows = payload.data?.items ?? [];
+    // The route's real envelope is { unread, items } (no data wrapper).
+    const payload = (await response.json()) as { unread?: number; items?: Array<{ id: string }> };
+    const rows = payload.items ?? [];
     expect(rows.length).toBeGreaterThanOrEqual(1);
     expect(rows.every((row) => row.id !== notifBId)).toBe(true);
   });
@@ -615,5 +621,366 @@ describe("Phase 12 — SpreadsheetML percent cell fix", () => {
     } as never);
     expect(xml).toContain("<Data ss:Type=\"String\">فارغ</Data>");
     expect(xml).toContain("<Data ss:Type=\"Number\">67</Data>");
+  });
+});
+
+/* ================================================================== */
+/* 9 — Cross-school EXAM isolation (assessment tenancy)                 */
+/*      Regression for the reported incident: exams belonging to        */
+/*      other schools appearing inside a school's account.              */
+/* ================================================================== */
+
+type AdminCtx = {
+  id: string;
+  name: string;
+  role: "SUPER_ADMIN" | "DEVELOPMENT_OFFICE_MANAGER" | "SCHOOL_MANAGER" | "EDUCATIONAL_SUPERVISOR";
+  schoolId: string | null;
+};
+
+describe("Security — cross-school exam isolation (assessment tenancy)", () => {
+  let schoolAId = "";
+  let schoolBId = "";
+  let officeManagerAId = "";
+  let schoolManagerAId = "";
+  let supervisorAId = "";
+  let schoolLessSupervisorId = "";
+  let teacherBId = "";
+  let assessmentAId = "";
+  let assessmentBId = "";
+  let platformAssessmentId = "";
+
+  beforeAll(async () => {
+    // Rerun safety: remove any iso- fixtures from a previous run first.
+    const staleSchools = await db.school.findMany({
+      where: { slug: { in: ["iso-a", "iso-b"] } },
+      select: { id: true },
+    });
+    const staleUsers = await db.user.findMany({
+      where: { email: { startsWith: "iso-" } },
+      select: { id: true },
+    });
+    if (staleSchools.length > 0 || staleUsers.length > 0) {
+      const staleIds = staleSchools.map((s) => s.id);
+      const staleUserIds = staleUsers.map((u) => u.id);
+      await db.assessmentAttempt.deleteMany({
+        where: { OR: [{ assessment: { schoolId: { in: staleIds } } }, { userId: { in: staleUserIds } }, { assessment: { createdById: { in: staleUserIds } } }] },
+      });
+      await db.assessmentQuestion.deleteMany({
+        where: { OR: [{ assessment: { schoolId: { in: staleIds } } }, { assessment: { createdById: { in: staleUserIds } } }] },
+      });
+      await db.assessment.deleteMany({
+        where: { OR: [{ schoolId: { in: staleIds } }, { createdById: { in: staleUserIds } }] },
+      });
+      await db.user.deleteMany({ where: { OR: [{ schoolId: { in: staleIds } }, { email: { startsWith: "iso-" } }] } });
+      await db.school.deleteMany({ where: { id: { in: staleIds } } });
+    }
+
+    const schoolA = await db.school.create({ data: { nameAr: "مدرسة عزل أ", nameEn: "Iso School A", slug: "iso-a" } });
+    const schoolB = await db.school.create({ data: { nameAr: "مدرسة عزل ب", nameEn: "Iso School B", slug: "iso-b" } });
+    schoolAId = schoolA.id;
+    schoolBId = schoolB.id;
+
+    const seedIsoUser = (name: string, email: string, role: string, schoolId: string | null) =>
+      db.user.create({
+        data: { name, email, passwordHash, role, schoolId, isActive: true },
+      });
+
+    officeManagerAId = (
+      await seedIsoUser("مدير مكتب أ عزل", "iso-office-a@test.local", "DEVELOPMENT_OFFICE_MANAGER", schoolAId)
+    ).id;
+    schoolManagerAId = (
+      await seedIsoUser("مدير مدرسة أ عزل", "iso-school-manager-a@test.local", "SCHOOL_MANAGER", schoolAId)
+    ).id;
+    supervisorAId = (
+      await seedIsoUser("مشرف أ عزل", "iso-supervisor-a@test.local", "EDUCATIONAL_SUPERVISOR", schoolAId)
+    ).id;
+    schoolLessSupervisorId = (
+      await seedIsoUser("مشرف بلا مدرسة", "iso-supervisor-null@test.local", "EDUCATIONAL_SUPERVISOR", null)
+    ).id;
+    teacherBId = (
+      await seedIsoUser("معلم ب عزل", "iso-teacher-b@test.local", "TEACHER", schoolBId)
+    ).id;
+
+    const seedAssessment = (schoolId: string | null, titleAr: string) =>
+      db.assessment.create({
+        data: {
+          schoolId,
+          titleAr,
+          instructionsAr: "تعليمات اختبار تجريبي لفحص العزل بين المدارس في المنصة",
+          status: "PUBLISHED",
+          passingScore: 10,
+          maxScore: 10,
+          createdById: officeManagerAId,
+        },
+        select: { id: true },
+      });
+    assessmentAId = (await seedAssessment(schoolAId, "اختبار مدرسة أ العزلي")).id;
+    assessmentBId = (await seedAssessment(schoolBId, "اختبار مدرسة ب العزلي")).id;
+    platformAssessmentId = (await seedAssessment(null, "اختبار مشترك العزلي")).id;
+  });
+
+  afterAll(async () => {
+    const schools = await db.school.findMany({
+      where: { slug: { in: ["iso-a", "iso-b"] } },
+      select: { id: true },
+    });
+    const isoUsers = await db.user.findMany({
+      where: { email: { startsWith: "iso-" } },
+      select: { id: true },
+    });
+    const schoolIds = schools.map((s) => s.id);
+    const userIds = isoUsers.map((u) => u.id);
+    if (schoolIds.length > 0 || userIds.length > 0) {
+      // Platform-wide fixtures (schoolId null) never match schoolId IN —
+      // include creator-based deletion so nothing dangles behind FKs.
+      await db.assessmentAttempt.deleteMany({
+        where: { OR: [{ assessment: { schoolId: { in: schoolIds } } }, { userId: { in: userIds } }, { assessment: { createdById: { in: userIds } } }] },
+      });
+      await db.assessmentQuestion.deleteMany({
+        where: { OR: [{ assessment: { schoolId: { in: schoolIds } } }, { assessment: { createdById: { in: userIds } } }] },
+      });
+      await db.assessment.deleteMany({
+        where: { OR: [{ schoolId: { in: schoolIds } }, { createdById: { in: userIds } }] },
+      });
+      await db.user.deleteMany({ where: { OR: [{ schoolId: { in: schoolIds } }, { email: { startsWith: "iso-" } }] } });
+      await db.school.deleteMany({ where: { id: { in: schoolIds } } });
+    }
+  });
+
+  test("SCHOOL_MANAGER manage listing shows ONLY its own school's exams", async () => {
+    const { listAssessmentsForManage } = await import("@/lib/assessment/service");
+    const ctx: AdminCtx = { id: schoolManagerAId, name: "مدير مدرسة أ", role: "SCHOOL_MANAGER", schoolId: schoolAId };
+    const result = await listAssessmentsForManage(ctx as never, {});
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.data.total).toBe(1);
+      expect(result.data.rows.map((row) => row.id)).toEqual([assessmentAId]);
+    }
+  });
+
+  test("EDUCATIONAL_SUPERVISOR manage listing shows ONLY its own school's exams", async () => {
+    const { listAssessmentsForManage } = await import("@/lib/assessment/service");
+    const ctx: AdminCtx = { id: supervisorAId, name: "مشرف أ", role: "EDUCATIONAL_SUPERVISOR", schoolId: schoolAId };
+    const result = await listAssessmentsForManage(ctx as never, {});
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.data.total).toBe(1);
+      expect(result.data.rows.map((row) => row.id)).toEqual([assessmentAId]);
+    }
+  });
+
+  test("DEVELOPMENT_OFFICE_MANAGER manage listing remains school-pinned (regression)", async () => {
+    const { listAssessmentsForManage } = await import("@/lib/assessment/service");
+    const ctx: AdminCtx = { id: officeManagerAId, name: "مدير مكتب أ", role: "DEVELOPMENT_OFFICE_MANAGER", schoolId: schoolAId };
+    const result = await listAssessmentsForManage(ctx as never, {});
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.data.rows.every((row) => row.schoolId === schoolAId)).toBe(true);
+    }
+  });
+
+  test("SCHOOL_MANAGER cannot create a platform-wide exam (tampered scope)", async () => {
+    const { createAssessment } = await import("@/lib/assessment/service");
+    const ctx: AdminCtx = { id: schoolManagerAId, name: "مدير مدرسة أ", role: "SCHOOL_MANAGER", schoolId: schoolAId };
+    const result = await createAssessment(
+      {
+        titleAr: "اختبار تسريب محتمل",
+        instructionsAr: "محاولة إنشاء اختبار مشترك من مدير مدرسة — يجب أن تُرفض",
+        scope: "platform",
+        passingScore: 10,
+      },
+      ctx as never
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.code).toBe("FORBIDDEN");
+  });
+
+  test("SCHOOL_MANAGER tampered schoolId is pinned back to its own school", async () => {
+    const { createAssessment } = await import("@/lib/assessment/service");
+    const ctx: AdminCtx = { id: schoolManagerAId, name: "مدير مدرسة أ", role: "SCHOOL_MANAGER", schoolId: schoolAId };
+    const result = await createAssessment(
+      {
+        titleAr: "اختبار إسناد مغشوش",
+        instructionsAr: "محاولة إنشاء اختبار لمدرسة أخرى — يجب تثبيته على مدرسة الفاعل",
+        scope: "school",
+        schoolId: schoolBId,
+        passingScore: 10,
+      },
+      ctx as never
+    );
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      const row = await db.assessment.findUnique({
+        where: { id: result.data.id },
+        select: { schoolId: true },
+      });
+      expect(row?.schoolId).toBe(schoolAId);
+    }
+  });
+
+  test("EDUCATIONAL_SUPERVISOR tampered platform scope is rejected and schoolId pinned", async () => {
+    const { createAssessment } = await import("@/lib/assessment/service");
+    const ctx: AdminCtx = { id: supervisorAId, name: "مشرف أ", role: "EDUCATIONAL_SUPERVISOR", schoolId: schoolAId };
+
+    const platformTry = await createAssessment(
+      {
+        titleAr: "اختبار مشترك مغشوش",
+        instructionsAr: "محاولة مشرف إنشاء اختبار على مستوى المنصة — يجب أن تُرفض",
+        scope: "platform",
+        passingScore: 10,
+      },
+      ctx as never
+    );
+    expect(platformTry.ok).toBe(false);
+    if (!platformTry.ok) expect(platformTry.code).toBe("FORBIDDEN");
+
+    const crossTry = await createAssessment(
+      {
+        titleAr: "اختبار مدرسة أخرى",
+        instructionsAr: "محاولة مشرف إنشاء اختبار لمدرسة أخرى — يجب تثبيته على مدرسته",
+        scope: "school",
+        schoolId: schoolBId,
+        passingScore: 10,
+      },
+      ctx as never
+    );
+    expect(crossTry.ok).toBe(true);
+    if (crossTry.ok) {
+      const row = await db.assessment.findUnique({
+        where: { id: crossTry.data.id },
+        select: { schoolId: true },
+      });
+      expect(row?.schoolId).toBe(schoolAId);
+    }
+  });
+
+  test("SUPER_ADMIN school-scope creation validates the target school exists", async () => {
+    const { createAssessment } = await import("@/lib/assessment/service");
+    const ctx: AdminCtx = { id: "iso-super-admin", name: "مدير المنصة", role: "SUPER_ADMIN", schoolId: null };
+    const result = await createAssessment(
+      {
+        titleAr: "اختبار مدرسة وهمية",
+        instructionsAr: "محاولة إنشاء اختبار لمدرسة غير موجودة — يجب أن تُرفض",
+        scope: "school",
+        schoolId: "does-not-exist-iso",
+        passingScore: 10,
+      },
+      ctx as never
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.code).toBe("RELATION_ERROR");
+  });
+
+  test("listSupervisorResults fails closed without a school binding", async () => {
+    const { listSupervisorResults } = await import("@/lib/assessment/service");
+    const result = await listSupervisorResults({ id: schoolLessSupervisorId, role: "EDUCATIONAL_SUPERVISOR", schoolId: null });
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.data).toEqual([]);
+  });
+
+  test("teacher catalog lists own-school + platform exams, never another school's", async () => {
+    const { listPublishedAssessments } = await import("@/lib/assessment/service");
+    const result = await listPublishedAssessments(
+      { id: teacherBId, role: "TEACHER", schoolId: schoolBId },
+      {}
+    );
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      const ids = result.data.rows.map((row) => row.id);
+      expect(ids).toContain(assessmentBId);
+      // Platform-wide content remains a documented platform feature.
+      expect(ids).toContain(platformAssessmentId);
+      expect(ids).not.toContain(assessmentAId);
+    }
+  });
+
+  test("opening another school's exam through a modified URL is rejected", async () => {
+    const { getAssessmentForTaking } = await import("@/lib/assessment/service");
+    const result = await getAssessmentForTaking(
+      { id: teacherBId, role: "TEACHER", schoolId: schoolBId },
+      assessmentAId
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.code).toBe("FORBIDDEN");
+  });
+
+  test("report datasets fail closed for a supervisor without a school binding", async () => {
+    const datasets = await import("@/lib/reports/datasets");
+
+    const teachersFile = await datasets.buildTeachersReport({
+      id: schoolLessSupervisorId,
+      role: "EDUCATIONAL_SUPERVISOR",
+      schoolId: null,
+    });
+    expect(teachersFile.body).not.toContain("معلم ب عزل");
+
+    const analytics = await datasets.buildSupervisorAnalytics({
+      id: schoolLessSupervisorId,
+      role: "EDUCATIONAL_SUPERVISOR",
+      schoolId: null,
+    });
+    expect(analytics.kpis.teachers).toBe(0);
+    expect(analytics.rows).toEqual([]);
+  });
+
+  test("export filenames carry the platform identity — never a school name", async () => {
+    const datasets = await import("@/lib/reports/datasets");
+    const teachersFile = await datasets.buildTeachersReport({
+      id: officeManagerAId,
+      role: "DEVELOPMENT_OFFICE_MANAGER",
+      schoolId: schoolAId,
+    });
+    expect(teachersFile.filename).toBe("Manara_Teachers.csv");
+    expect(teachersFile.filename).not.toContain("Qurtuba");
+    const accountsFile = await datasets.buildAccountsReport({
+      id: officeManagerAId,
+      role: "DEVELOPMENT_OFFICE_MANAGER",
+      schoolId: schoolAId,
+    });
+    expect(accountsFile.filename).toBe("Manara_User_Accounts.csv");
+  });
+});
+
+/* ================================================================== */
+/* 10 — Platform identity regression: no hardcoded school branding      */
+/* ================================================================== */
+
+describe("Security — platform identity regression (no hardcoded school branding)", () => {
+  async function listSourceFiles(): Promise<string[]> {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const root = path.join(PROJECT_ROOT, "src");
+    const files: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (/\.tsx?$/.test(entry.name)) files.push(full);
+      }
+    };
+    walk(root);
+    return files.sort();
+  }
+
+  test("«منارة قرطبة» exists ONLY inside the legacy-sanitizer module", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const files = await listSourceFiles();
+    const offenders = files
+      .filter((file) => fs.readFileSync(file, "utf8").includes("منارة قرطبة"))
+      .map((file) => path.relative(PROJECT_ROOT, file));
+    // certificate-sheet.tsx keeps the legacy compound ONLY in its
+    // sanitizer (it rewrites old data to the corrected identity).
+    expect(offenders).toEqual(["src/app/certificates/certificate-sheet.tsx"]);
+  });
+
+  test("no Qurtuba_* branding remains anywhere in src/", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const files = await listSourceFiles();
+    const offenders = files
+      .filter((file) => fs.readFileSync(file, "utf8").includes("Qurtuba"))
+      .map((file) => path.relative(PROJECT_ROOT, file));
+    expect(offenders).toEqual([]);
   });
 });

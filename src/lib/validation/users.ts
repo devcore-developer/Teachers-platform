@@ -15,11 +15,12 @@ import {
 /** Rows per page for the user directory (server-enforced). */
 export const USERS_PAGE_SIZE = 10;
 
-/** Roles that can be filtered on in the directory (all seven). */
+/** Roles that can be filtered on in the directory (all eight). */
 export const DIRECTORY_ROLE_FILTER = [
   "SUPER_ADMIN",
   "DEVELOPMENT_OFFICE_MANAGER",
   "SCHOOL_MANAGER",
+  "BRANCH_MANAGER",
   "IT_COORDINATOR",
   "EDUCATIONAL_DEPUTY",
   "EDUCATIONAL_SUPERVISOR",
@@ -31,18 +32,19 @@ export const DIRECTORY_ROLE_FILTER = [
  * staff-account flow. WHO may create WHAT is a stricter per-actor
  * matrix enforced inside the service layer:
  *   SUPER_ADMIN                -> SCHOOL_MANAGER, IT_COORDINATOR,
- *                                 DEVELOPMENT_OFFICE_MANAGER + staff
- *                                 (for ANY registered school)
- *   SCHOOL_MANAGER             -> DEVELOPMENT_OFFICE_MANAGER (own school)
- *   DEVELOPMENT_OFFICE_MANAGER -> IT_COORDINATOR + staff roles
- *                                 (OWN school only — the service forces
- *                                 the school from the session context)
+ *                                 DEVELOPMENT_OFFICE_MANAGER, BRANCH_MANAGER
+ *                                 + staff
+ *   SCHOOL_MANAGER             -> IT_COORDINATOR, DEVELOPMENT_OFFICE_MANAGER,
+ *                                 BRANCH_MANAGER, EDUCATIONAL_SUPERVISOR,
+ *                                 TEACHER (own school)
+ *   DEVELOPMENT_OFFICE_MANAGER -> staff roles only (own school)
  * No path anywhere can create a SUPER_ADMIN.
  */
 export const STAFF_CREATABLE_ROLES = [
   "SCHOOL_MANAGER",
   "IT_COORDINATOR",
   "DEVELOPMENT_OFFICE_MANAGER",
+  "BRANCH_MANAGER",
   "EDUCATIONAL_SUPERVISOR",
   "EDUCATIONAL_DEPUTY",
   "TEACHER",
@@ -50,25 +52,32 @@ export const STAFF_CREATABLE_ROLES = [
 
 export type StaffCreatableRole = (typeof STAFF_CREATABLE_ROLES)[number];
 
+/** Branch-scoped roles — a home branch is REQUIRED at creation. */
+export const BRANCH_REQUIRED_ROLES = ["BRANCH_MANAGER"] as const;
+
 /**
  * The per-actor creation matrix — THE single source of truth, shared by
  * the service layer (server enforcement) and the creation form (UI
  * options). Client-safe: this file imports only zod + field rules, so
  * client components can consume the map without pulling the DB layer.
  *
- * IT_COORDINATOR is creatable by SUPER_ADMIN (any school) and by
- * DEVELOPMENT_OFFICE_MANAGER (own school only). SCHOOL_MANAGER keeps
- * exactly its previous single entry — unchanged by the IT-coordinator
- * feature.
+ * Multi-branch feature: the SCHOOL_MANAGER can now provision the full
+ * school organization (IT coordinator, office manager, branch managers,
+ * supervisors, teachers) inside its own school, per the task contract.
  */
 export const CREATABLE_ROLES_BY_ACTOR: Record<
   string,
   readonly StaffCreatableRole[]
 > = {
   SUPER_ADMIN: [...STAFF_CREATABLE_ROLES],
-  SCHOOL_MANAGER: ["DEVELOPMENT_OFFICE_MANAGER"],
-  DEVELOPMENT_OFFICE_MANAGER: [
+  SCHOOL_MANAGER: [
     "IT_COORDINATOR",
+    "DEVELOPMENT_OFFICE_MANAGER",
+    "BRANCH_MANAGER",
+    "EDUCATIONAL_SUPERVISOR",
+    "TEACHER",
+  ],
+  DEVELOPMENT_OFFICE_MANAGER: [
     "EDUCATIONAL_SUPERVISOR",
     "EDUCATIONAL_DEPUTY",
     "TEACHER",

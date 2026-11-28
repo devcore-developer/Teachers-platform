@@ -93,18 +93,17 @@ const formatDate = (d: Date) =>
  * Teacher self-registration form. The school association rides ONLY on
  * the hidden token — `registerAction` → `registerTeacher` re-resolves
  * it server-side and re-validates every field, so nothing here is
- * trusted. On success the server action redirects to the
- * pending-activation screen (the account holds NO platform access
- * until the IT coordinator assigns a supervisor and activates it);
- * the client only renders field-level errors meanwhile.
+ * trusted. The form is deliberately SCHOOL-LEVEL: no branch dropdown
+ * and no supervisor choice — branch + supervisor assignments belong to
+ * the IT coordinator's central workspace after registration. On success
+ * the server action redirects to the pending-verification screen; the
+ * client only renders field-level errors meanwhile.
  */
 export function RegisterForm({
   token,
-  branches,
   expiresAt,
 }: {
   token: string;
-  branches: { id: string; nameAr: string }[];
   expiresAt: Date | null;
 }) {
   const [state, formAction] = React.useActionState<AuthFormState | null, FormData>(
@@ -200,36 +199,6 @@ export function RegisterForm({
         error={state?.fieldErrors?.confirmPassword}
       />
 
-      {branches.length > 0 && (
-        <div className="space-y-2">
-          <label htmlFor="register-branch" className="text-[13px] font-semibold">
-            الفرع — بيتك المدرسي
-          </label>
-          <select
-            id="register-branch"
-            name="branchId"
-            defaultValue=""
-            aria-invalid={Boolean(state?.fieldErrors?.branchId)}
-            aria-describedby={
-              state?.fieldErrors?.branchId ? "register-branch-error" : undefined
-            }
-            className="h-11 w-full rounded-xl border border-input bg-background px-3 text-[15px] aria-[invalid=true]:border-destructive"
-          >
-            <option value="">اختر الفرع (اختياري)</option>
-            {branches.map((branch) => (
-              <option key={branch.id} value={branch.id}>
-                {branch.nameAr}
-              </option>
-            ))}
-          </select>
-          {state?.fieldErrors?.branchId && (
-            <p id="register-branch-error" className="text-xs font-semibold text-destructive">
-              {state.fieldErrors.branchId}
-            </p>
-          )}
-        </div>
-      )}
-
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div className="space-y-2">
           <label htmlFor="register-stage" className="text-[13px] font-semibold">
@@ -260,9 +229,9 @@ export function RegisterForm({
       </div>
 
       <p className="rounded-xl border bg-muted/40 px-3.5 py-2.5 text-[11px] leading-relaxed text-muted-foreground">
-        بعد إنشاء الحساب سيبقى قيد التفعيل: يُسندك منسق تقنية المعلومات في
-        مدرستك إلى المشرف التربوي ويُفعّل حسابك، وبعدها تسجّل الدخول مباشرة
-        بالبريد وكلمة المرور اللذين أنشأتهما.
+        التسجيل يتم على مستوى المدرسة — لا تحتاج لاختيار فرع أو مشرف. بعد إنشاء
+        حسابك سيُسندك منسق تقنية المعلومات في مدرستك إلى فرعك ومشرفك التربوي
+        لتكتمل جهوزيتك داخل المنصة.
       </p>
 
       <SubmitButton />

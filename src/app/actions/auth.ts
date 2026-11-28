@@ -89,14 +89,6 @@ export async function loginAction(
   recordLoginSuccess(parsed.data.email, ip);
   await createSessionCookie(result.userId, result.tokenVersion);
 
-  if (result.pendingActivation) {
-    // Pending self-registered teacher: the session is issued but grants
-    // ZERO data access (getCurrentUser() stays active-only and every
-    // server surface fails closed on it). ?next is deliberately ignored
-    // — there is no destination a pending account may open.
-    redirect("/pending-activation");
-  }
-
   const next = sanitizeNextPath(String(formData.get("next") ?? ""));
   redirect(next);
 }
@@ -136,37 +128,12 @@ export async function registerAction(
     };
   }
 
-  // Session hygiene (the reported incident): the public registration
-  // form NEVER inherits or preserves an existing session. A visitor who
-  // was already signed in — e.g. the school manager testing their own
-  // link — must leave this form either as the NEW pending teacher
-  // ("created") or fully anonymous ("duplicate_suppressed"). The old
-  // cookie must not survive the redirect: otherwise /pending-activation
-  // state 1 (active session -> redirect "/") bounces the visitor
-  // straight into their PREVIOUS account's dashboard, which looks
-  // exactly like "registering a teacher opened the manager account".
-  // A failed validation above keeps the current session untouched.
-  await destroySessionCookie();
-
-  // Both outcomes land on the SAME generic pending screen — no
-  // account-existence disclosure.
-  //
-  // "created": establish the PENDING session for the account THIS form
-  // just created (identity comes from the service's own insert, never
-  // from client input). The session resolves as pending everywhere —
-  // the dedicated Teacher interface renders around the pending screen
-  // (teacher sidebar visible) and every data surface fails closed.
-  if (result.status === "created" && result.userId) {
-    await createSessionCookie(result.userId, result.tokenVersion ?? 0);
-    redirect("/pending-activation");
-  }
-
-  // "duplicate_suppressed": NEVER sign in — an existing account cannot
-  // be entered through the public registration form (that would be an
-  // account takeover). Anonymous visitor -> the standalone pending
-  // screen echoes only the typed address.
+  // Both "created" and "duplicate_suppressed" lead to the SAME generic
+  // pending screen — no account-existence disclosure.
   const email = String(formData.get("email") ?? "").trim();
-  redirect(`/pending-activation?email=${encodeURIComponent(email)}`);
+  redirect(
+    `/verify-email/pending?email=${encodeURIComponent(email)}&sent=${result.emailSent ? "1" : "0"}`
+  );
 }
 
 /* ------------------------ Resend verification --------------------- */

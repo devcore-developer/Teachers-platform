@@ -62,13 +62,12 @@ export const teacherRegistrationSchema = z
     email: emailField,
     password: passwordField,
     confirmPassword: z.string({ message: "تأكيد كلمة المرور مطلوب" }),
-    /** Optional home branch — must belong to the registration school. */
-    branchId: z
-      .string()
-      .trim()
-      .max(64)
-      .optional()
-      .transform((v) => (v && v.length > 0 ? v : undefined)),
+    /**
+     * SCHOOL-LEVEL registration by design: no branch and no supervisor
+     * fields exist on this schema — those assignments belong exclusively
+     * to the IT coordinator's central workspace after registration.
+     * Any branchId arriving from a client is structurally ignored.
+     */
     /** Optional professional record fields (same columns the Excel
      * import fills) — free text, bounded. */
     stage: z

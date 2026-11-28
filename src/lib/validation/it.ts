@@ -17,8 +17,17 @@ import {
 /** Rows per page for the IT assignment table (server-enforced). */
 export const IT_PAGE_SIZE = 12;
 
-/** Assignment-status filter for the IT teacher list. */
-export const IT_ASSIGNMENT_STATUS_FILTER = ["ALL", "ASSIGNED", "UNASSIGNED"] as const;
+/**
+ * Assignment-status filter for the IT teacher list. "AWAITING" is the
+ * actionable queue: teachers missing a branch OR an Educational
+ * Supervisor assignment (the two-part assignment this workspace owns).
+ */
+export const IT_ASSIGNMENT_STATUS_FILTER = [
+  "ALL",
+  "ASSIGNED",
+  "UNASSIGNED",
+  "AWAITING",
+] as const;
 
 export const itTeacherQuerySchema = z.object({
   /** Free-text search over teacher name and email (server applies contains). */
@@ -49,12 +58,16 @@ export const itTeacherQuerySchema = z.object({
 export type ItTeacherQuery = z.infer<typeof itTeacherQuerySchema>;
 
 /**
- * Assign (or transfer) a teacher's supervisor. Same shape as the admin
- * directory schema — intentionally reused so both entry points validate
- * identically.
+ * Assign (or transfer) a teacher to BOTH organizational anchors in one
+ * confirmed action: a branch AND an Educational Supervisor. Same shape
+ * conventions as the admin directory schemas — every id re-validated
+ * against the coordinator's own school server-side.
  */
 export const itAssignTeacherSchema = z.object({
   teacherId: z.string().trim().min(1, "معرّف المعلم مطلوب"),
+  /** Target branch — MUST belong to the teacher's (coordinator's) school. */
+  branchId: z.string().trim().min(1, "اختر الفرع المطلوب"),
+  /** Target Educational Supervisor — MUST belong to the same school. */
   supervisorId: z.string().trim().min(1, "معرّف المشرف مطلوب"),
 });
 

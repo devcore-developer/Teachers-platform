@@ -1,0 +1,6 @@
+# Bun runtime configuration.
+# The [test] preload neutralizes the `server-only` RSC guard for TEST
+# RUNS ONLY (see tests/helpers/server-only-stub.ts) — production builds
+# and the dev server are unaffected.
+[test]
+preload = ["./tests/helpers/server-only-stub.ts"]
