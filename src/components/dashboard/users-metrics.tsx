@@ -13,7 +13,8 @@ type RoleGroup = {
 
 const ROLE_LABELS: Record<string, string> = {
   SUPER_ADMIN: "مدير النظام",
-  SCHOOL_MANAGER: "مدير مدرسة",
+  SCHOOL_MANAGER: "المدير العام",
+  BRANCH_MANAGER: "مدير الفرع",
   DEVELOPMENT_OFFICE_MANAGER: "مدير مكتب التطوير",
   EDUCATIONAL_SUPERVISOR: "مشرف تربوي",
   IT_COORDINATOR: "منسق تقنية المعلومات",

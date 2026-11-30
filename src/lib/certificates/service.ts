@@ -52,6 +52,9 @@ import {
 } from "@/lib/certificates/access";
 import { db } from "@/lib/db";
 import {
+  CERT_COMPLETION_FEMININE_AR,
+  CERT_COMPLETION_MASCULINE_AR,
+  CERT_COMPLETION_NEUTRAL_AR,
   CERT_NUMBER_PREFIX,
   CERT_NUMBER_RANDOM_LENGTH,
   CERTIFICATE_CODE_ALPHABET,
@@ -204,7 +207,13 @@ export interface CertificateView {
   teacherName: string;
   school: CertificateSchoolInfo;
   contentTitle: string | null;
-  contentSubtitle: string | null;
+  /**
+   * Gender-correct completion statement — chosen SERVER-SIDE from the
+   * only gender data the platform keeps (the teacher's branch
+   * classification, branch.gendersCsv). The sheet renders it verbatim;
+   * the form is never hardcoded to one gender.
+   */
+  completionStatement: string;
   /** Course training hours (course.estimatedHours) — null for programs. */
   trainingHours: number | null;
   /** The teacher's CURRENT explicit supervisor (live read). */
@@ -768,7 +777,7 @@ export async function issueCertificate(
   const signatory = await resolveSchoolSignatory(ctx.schoolId as string);
   if (!signatory) {
     return certificateFail(
-      "لا يمكن إصدار الشهادة — لا يوجد مدير مدرسة نشط لهذه المدرسة لإمضاء الشهادات. عيّن مدير مدرسة أولًا من صفحة إدارة الحسابات",
+      "لا يمكن إصدار الشهادة — لا يوجد «المدير العام» نشط لهذه المدرسة لتوثيق الإصدار. عيّن المدير العام أولًا من صفحة إدارة الحسابات",
       "RELATION_ERROR"
     );
   }
@@ -801,9 +810,7 @@ export async function issueCertificate(
             issuedAt: now,
             expiresAt: input.expiresAt ?? null,
             issuedById: ctx.id,
-            issuerRoleLabel:
-              ISSUER_ROLE_LABELS[ctx.role] ??
-              (ctx.role === "SCHOOL_MANAGER" ? "مدير المدرسة" : null),
+            issuerRoleLabel: ISSUER_ROLE_LABELS[ctx.role] ?? null,
             schoolSignatoryName: signatory.name,
             schoolSignatoryTitle: signatory.title,
             criteriaSnapshotJson: criteriaSnapshot,
@@ -1082,6 +1089,22 @@ function parseSnapshot(raw: string | null): CertificateView["snapshot"] {
   }
 }
 
+/**
+ * Gender-correct completion statement (Part 4.5). The platform stores
+ * NO per-teacher gender — the only existing gender data is the branch
+ * classification (branch.gendersCsv): a boys-only branch selects the
+ * masculine form, a girls-only branch the feminine form, and a mixed
+ * or unknown classification keeps the neutral «قد أنجز / أنجزت».
+ */
+function completionStatementFor(
+  branchGendersCsv: string | null | undefined
+): string {
+  const csv = (branchGendersCsv ?? "").trim();
+  if (csv === "boys") return CERT_COMPLETION_MASCULINE_AR;
+  if (csv === "girls") return CERT_COMPLETION_FEMININE_AR;
+  return CERT_COMPLETION_NEUTRAL_AR;
+}
+
 export async function getCertificateView(
   viewer: CertificateViewer,
   certificateId: string
@@ -1102,9 +1125,11 @@ export async function getCertificateView(
           // resolved LIVE through the branch relationship (teacher →
           // branch → branchManager). Never stored per-teacher, never
           // client-supplied; null while unassigned/managerless.
+          // gendersCsv feeds the gender-correct completion statement.
           branch: {
             select: {
               nameAr: true,
+              gendersCsv: true,
               branchManager: { select: { name: true } },
             },
           },
@@ -1202,12 +1227,11 @@ export async function getCertificateView(
         brandTagline: row.school.brandTagline,
       },
       contentTitle: row.course?.titleAr ?? row.program?.nameAr ?? null,
-      contentSubtitle:
-        row.courseId !== null
-          ? CERT_CONTENT_TYPE_LABELS.COURSE
-          : row.programId !== null
-            ? CERT_CONTENT_TYPE_LABELS.PROGRAM
-            : null,
+      // Gender-correct form chosen here (server-side) — see the helper
+      // above; the sheet never hardcodes one form.
+      completionStatement: completionStatementFor(
+        row.teacher.branch?.gendersCsv
+      ),
       trainingHours: row.course?.estimatedHours ?? null,
       supervisorName: row.teacher.teacherSupervision?.supervisor?.name ?? null,
       // Multi-branch: branch name + manager resolved through the teacher's

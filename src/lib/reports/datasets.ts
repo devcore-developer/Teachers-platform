@@ -378,7 +378,8 @@ export async function buildAccountsReport(actor: ReportActor): Promise<ReportFil
   const roleLabels: Record<string, string> = {
     SUPER_ADMIN: "مدير المنصة",
     DEVELOPMENT_OFFICE_MANAGER: "مدير مكتب التطوير",
-    SCHOOL_MANAGER: "مدير مدرسة",
+    SCHOOL_MANAGER: "المدير العام",
+    BRANCH_MANAGER: "مدير الفرع",
     EDUCATIONAL_DEPUTY: "الوكيل التعليمي",
     EDUCATIONAL_SUPERVISOR: "المشرف التربوي",
     TEACHER: "معلم",

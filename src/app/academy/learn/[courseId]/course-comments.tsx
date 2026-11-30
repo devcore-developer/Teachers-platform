@@ -32,7 +32,8 @@ const ROLE_LABELS: Record<string, string> = {
   EDUCATIONAL_SUPERVISOR: "المشرف التربوي",
   EDUCATIONAL_DEPUTY: "الوكيل التعليمي",
   DEVELOPMENT_OFFICE_MANAGER: "مدير مكتب التطوير",
-  SCHOOL_MANAGER: "مدير المدرسة",
+  SCHOOL_MANAGER: "المدير العام",
+  BRANCH_MANAGER: "مدير الفرع",
   SUPER_ADMIN: "إدارة المنصة",
   IT_COORDINATOR: "تقنية المعلومات",
 };

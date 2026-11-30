@@ -606,8 +606,8 @@ async function branchManagerAssignmentError(
   if (!manager || manager.role !== "BRANCH_MANAGER" || manager.schoolId !== schoolId) {
     return {
       ok: false,
-      message: "مدير الفرع المختار غير صالح — اختر حساب مدير فرع تابعًا لنفس المدرسة",
-      fieldErrors: { branchManagerId: "اختر مدير فرع من حسابات هذه المدرسة" },
+      message: "مدير الفرع المختار غير صالح — اختر حساب مدير الفرع تابعًا لنفس المدرسة",
+      fieldErrors: { branchManagerId: "اختر مدير الفرع من حسابات هذه المدرسة" },
       code: "RELATION_ERROR",
     };
   }

@@ -6,9 +6,7 @@
  * (sidebar/topbar/footer) is still mounted by the root layout for the
  * interactive view, but the scoped print stylesheet below removes it
  * from the print flow completely, so the browser prints EXACTLY ONE
- * A4-landscape page containing the sheet alone. The sheet component
- * (ManaraCertificate) owns its own print sizing rules; this page only
- * strips the shell.
+ * A4-landscape page containing the sheet alone.
  *
  * Authorization is identical to the detail page — getCertificateView
  * enforces ownership/scope server-side before anything renders.
@@ -20,7 +18,7 @@ import { getCurrentUser } from "@/lib/auth/session";
 import { getCertificateView } from "@/lib/certificates/service";
 import { qrDataUrl } from "@/lib/certificates/qr";
 import { AccessDenied } from "@/app/assignments/ui";
-import { ManaraCertificate } from "@/components/certificates/manara-certificate";
+import { CertificateSheet } from "@/app/certificates/certificate-sheet";
 import { AutoPrint } from "./auto-print";
 
 export const dynamic = "force-dynamic";
@@ -53,9 +51,7 @@ export default async function CertificatePrintPage({
     <div id="certificate-print-page-root">
       <AutoPrint certificateNumber={view.certificateNumber} />
 
-      <section id="certificate-print-section">
-        <ManaraCertificate view={view} qrDataUrl={qr} verifyUrl={verifyUrl} />
-      </section>
+      <CertificateSheet view={view} qrDataUrl={qr} verifyUrl={verifyUrl} />
 
       <div className="no-print mt-6 text-center">
         <Link
@@ -71,8 +67,8 @@ export default async function CertificatePrintPage({
           html, body { background: #FFFFFF !important; margin: 0 !important; }
           aside, header, nav, footer, .no-print { display: none !important; }
           main > div > *:not(#certificate-print-page-root) { display: none !important; }
-          #certificate-print-page-root > *:not(#certificate-print-section) { display: none !important; }
-          main, main > div, #certificate-print-page-root, #certificate-print-section {
+          #certificate-print-page-root > *:not(#certificate-print-area) { display: none !important; }
+          main, main > div, #certificate-print-page-root {
             padding: 0 !important;
             margin: 0 !important;
             max-width: none !important;
@@ -81,6 +77,40 @@ export default async function CertificatePrintPage({
           /* shell wrappers may carry min-height:100vh — that alone
              re-creates a second page in print; collapse them. */
           body > div, body > div > div { min-height: 0 !important; height: auto !important; }
+          #certificate-print-area {
+            width: 280mm !important;
+            max-width: 280mm !important;
+            height: 193mm !important;
+            overflow: hidden !important;
+            box-shadow: none !important;
+            border-radius: 0 !important;
+            margin: 0 !important;
+          }
+          #certificate-print-area > .cert-frame-outer,
+          #certificate-print-area > .cert-frame-outer > .cert-frame-gold {
+            height: 100% !important;
+          }
+          .cert-frame-inner {
+            height: 100% !important;
+            padding: 10px 26px 8px !important;
+            display: flex !important;
+            flex-direction: column !important;
+          }
+          .cert-head { padding-bottom: 8px !important; gap: 10px !important; }
+          .cert-head img, .cert-head .cert-logo-fallback { height: 42px !important; width: 42px !important; }
+          .cert-title { font-size: 30px !important; line-height: 1.25 !important; }
+          .cert-subtitle-en { margin-top: 2px !important; }
+          .cert-grant { margin-top: 10px !important; }
+          .cert-name-box { margin-top: 5px !important; padding-top: 5px !important; padding-bottom: 5px !important; }
+          .cert-name { font-size: 31px !important; line-height: 1.3 !important; }
+          /* balance: free vertical space splits evenly between the
+             statement block, the info strip and the bottom rail */
+          .cert-statement { margin-top: auto !important; padding-top: 8px !important; }
+          .cert-info-grid { margin-top: auto !important; }
+          .cert-bottom { margin-top: auto !important; padding-top: 10px !important; }
+          .cert-sign-line { margin-top: 6px !important; }
+          .cert-qr { height: 64px !important; width: 64px !important; }
+          .cert-footline { margin-top: 6px !important; }
         }
         @page { size: A4 landscape; margin: 8mm; }
       `}</style>

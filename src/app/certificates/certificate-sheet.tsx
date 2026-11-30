@@ -3,37 +3,47 @@
  *
  * Design contract: an official, premium institutional certificate —
  * NOT a dashboard card. Elegant double border (school primary + gold
- * accents), three-part institutional header (platform banner ·
- * development office · school identity), a dominant Arabic title with
- * gold laurels, a large recipient-name container, the completion and
- * professional-development statements, a three-cell information strip
- * (completion date · training hours · certificate number) and a
- * balanced bottom row: supervisor signature (right) · circular school
- * seal (center) · school-manager signature (center-left) · QR
- * verification (left).
+ * accents, gold corner diamonds), three-part institutional header
+ * (platform banner · development office · school identity), a dominant
+ * Arabic title with gold laurels, the institutional witness statement,
+ * a large recipient-name container, the gender-correct completion
+ * statement and the course title alone, a TWO-cell information strip
+ * (completion date · training hours — one center divider) and a
+ * balanced bottom rail: school-management signature (right, printed
+ * title «مدير المدرسة») · QR verification (center) · supervisor
+ * signature (left) — matching the reference composition.
  *
- * Identity rules (critical, unchanged):
+ * Identity rules (critical):
  *   - Platform identity = «منارة» (PLATFORM_NAME_AR) — never a school
  *     name, and never the legacy «منارة قرطبة» compound.
  *   - School identity = the certificate's own School row (nameAr /
  *     nameEn / logoUrl / brand colors / tagline) loaded dynamically by
  *     the service layer. Nothing about any school is hardcoded here;
  *     the SAME template renders every school correctly.
- *   - Supervisor = the teacher's CURRENT explicit supervisor
- *     (supervisorName) — never fabricated; when absent the column
- *     degrades to an honest, elegant placeholder.
- *   - Branch Manager = resolved LIVE through the teacher's branch
- *     (teacher → branch → branchManager — branchManagerName); never
- *     the school manager's name and never another branch's manager;
- *     when the teacher has no branch or the branch has no manager the
- *     column shows the honest placeholder instead of a wrong name.
- *   - Manager signature = the issuance-time snapshot
- *     (schoolSignatoryName/Title) — historical certificates never
- *     change when the manager account is renamed or replaced.
+ *   - SCHOOL-MANAGEMENT SIGNATURE (Part 3): the printed NAME is the
+ *     teacher's ACTUAL BRANCH MANAGER, resolved LIVE server-side
+ *     through teacher → branch → branchManagerId (branchManagerName).
+ *     The printed TITLE is «مدير المدرسة» — a document wording that is
+ *     deliberately different from the signer's platform role label
+ *     («مدير الفرع»). The General Manager (SCHOOL_MANAGER) is NEVER
+ *     printed in this position, no other branch's manager is ever
+ *     used, and when the teacher has no branch or the branch has no
+ *     manager the column degrades to an honest placeholder instead of
+ *     a fabricated signature.
+ *   - Supervisor signature = the teacher's CURRENT explicit supervisor
+ *     (supervisorName) — unchanged supervision logic; honest
+ *     placeholder when unassigned.
+ *   - Completion statement = view.completionStatement — the
+ *     gender-correct form chosen server-side from the branch
+ *     classification (boys / girls / neutral); never one hardcoded
+ *     form for every teacher.
+ *   - The historical school-manager snapshot (schoolSignatoryName /
+ *     schoolSignatoryTitle) stays stored on the record for audit but
+ *     is deliberately NOT printed anywhere on the sheet.
  *
  * All brand colors are applied as INLINE hex styles (never CSS vars)
  * so the printed page is pixel-faithful regardless of screen theme;
- * print-color-adjust: exact keeps the banner/seal fills on paper.
+ * print-color-adjust: exact keeps the banner fills on paper.
  *
  * Privacy (unchanged): the sheet shows the teacher name, school name,
  * certificate number, verification code and the verification URL —
@@ -41,15 +51,13 @@
  * public verification URL only (no sensitive data in the payload).
  */
 import type { CSSProperties } from "react";
-import { CalendarCheck, Clock, FileBadge } from "lucide-react";
+import { CalendarCheck, Clock } from "lucide-react";
 
 import type { CertificateView } from "@/lib/certificates/service";
 import {
-  CERT_COMPLETION_STATEMENT_AR,
-  CERT_GRANT_AR,
   CERT_INK,
-  CERT_PD_STATEMENT_AR,
-  CERT_RECIPIENT_LABEL_AR,
+  CERT_INSTITUTIONAL_STATEMENT_AR,
+  CERT_SCHOOL_SIGNATURE_TITLE_AR,
   CERT_TITLE_AR,
   CERTIFICATE_GOLD,
   DEFAULT_BRAND_COLOR,
@@ -59,19 +67,6 @@ import {
   PLATFORM_SUBTITLE_AR,
 } from "@/config/certificates";
 import { formatIssueDate } from "@/app/certificates/ui";
-
-/**
- * Display-time brand normalization: certificates issued BEFORE the
- * platform-identity correction carry the legacy compound «منارة قرطبة»
- * inside their stored descriptionAr snapshot. The stored row is history
- * and is never rewritten — but the PRINTED sheet must always show the
- * correct platform identity «منارة» (school identity is rendered
- * separately from view.school.nameAr and is never affected).
- */
-function normalizeDescriptionAr(raw: string | null): string | null {
-  if (!raw) return null;
-  return raw.replace(/منصة\s*منارة\s*قرطبة/g, "منصة منارة").trim();
-}
 
 /* ------------------------------------------------------------------ */
 /* Decorative SVG pieces (inline so printing is pixel-identical)        */
@@ -103,85 +98,6 @@ function Laurel({ flip = false }: { flip?: boolean }) {
         <path key={i} d={d} fill={CERTIFICATE_GOLD} opacity={0.9} />
       ))}
     </svg>
-  );
-}
-
-/**
- * The circular school seal — double ring (brand + gold hairline), the
- * school name arched around the upper perimeter and its English name
- * around the lower perimeter, with the ACTUAL school logo centered
- * (object-contain so no logo is ever stretched; letter-initial
- * fallback when unconfigured).
- */
-function SchoolSeal({
-  nameAr,
-  nameEn,
-  logoUrl,
-  brand,
-}: {
-  nameAr: string;
-  nameEn: string | null;
-  logoUrl: string | null;
-  brand: string;
-}) {
-  const initial = nameAr.trim().charAt(0) || "؟";
-  return (
-    <div className="cert-seal relative h-24 w-24 sm:h-28 sm:w-28" aria-label="الختم الرسمي للمدرسة">
-      <svg viewBox="0 0 120 120" className="absolute inset-0 h-full w-full">
-        <circle cx="60" cy="60" r="58" fill="#FFFFFF" stroke={brand} strokeWidth="2.5" />
-        <circle cx="60" cy="60" r="53" fill="none" stroke={CERTIFICATE_GOLD} strokeWidth="1.2" />
-        <circle
-          cx="60"
-          cy="60"
-          r="34"
-          fill="none"
-          stroke={brand}
-          strokeWidth="1"
-          strokeDasharray="2.5 3"
-        />
-        <defs>
-          <path id="seal-arc-ar" d="M 20,62 A 40,40 0 0 1 100,62" fill="none" />
-          <path id="seal-arc-en" d="M 16,60 A 44,44 0 0 0 104,60" fill="none" />
-        </defs>
-        <text fontSize="9" fontWeight="700" fill={brand} letterSpacing="0.4">
-          <textPath href="#seal-arc-ar" startOffset="50%" textAnchor="middle">
-            {nameAr}
-          </textPath>
-        </text>
-        {nameEn ? (
-          <text fontSize="6" fontWeight="600" fill={brand} opacity="0.85" letterSpacing="0.6">
-            <textPath href="#seal-arc-en" startOffset="50%" textAnchor="middle">
-              {nameEn}
-            </textPath>
-          </text>
-        ) : null}
-        {/* small gold stars separating the arched names */}
-        <path
-          d="M60 14 l1.6 4.6 4.8 0 -3.9 2.9 1.5 4.6 -4 -2.9 -4 2.9 1.5 -4.6 -3.9 -2.9 4.8 0 Z"
-          fill={CERTIFICATE_GOLD}
-        />
-        <path
-          d="M60 94 l1.3 3.8 4 0 -3.2 2.4 1.2 3.8 -3.3 -2.4 -3.3 2.4 1.2 -3.8 -3.2 -2.4 4 0 Z"
-          fill={CERTIFICATE_GOLD}
-        />
-      </svg>
-      {logoUrl ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img
-          src={logoUrl}
-          alt=""
-          className="absolute left-1/2 top-1/2 h-11 w-11 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white object-contain sm:h-12 sm:w-12"
-        />
-      ) : (
-        <div
-          className="absolute left-1/2 top-1/2 flex h-11 w-11 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full text-lg font-extrabold text-white sm:h-12 sm:w-12"
-          style={{ backgroundColor: brand }}
-          aria-hidden
-        >
-          {initial}
-        </div>
-      )}
-    </div>
   );
 }
 
@@ -237,7 +153,6 @@ export function CertificateSheet({
   const secondary = view.school.brandColorSecondary ?? brand;
   const gold = view.school.brandColorAccent ?? CERTIFICATE_GOLD;
   const schoolInitial = view.school.nameAr.trim().charAt(0) || "؟";
-  const descriptionText = normalizeDescriptionAr(view.descriptionAr);
 
   const printColors = {
     WebkitPrintColorAdjust: "exact",
@@ -390,10 +305,12 @@ export function CertificateSheet({
               </p>
             ) : null}
 
-            {/* ── Recipient ── */}
+            {/* ── Institutional witness statement ── */}
             <p className="cert-grant mt-4 text-center text-sm font-semibold text-slate-500 sm:mt-5 sm:text-base">
-              {CERT_GRANT_AR}
+              {CERT_INSTITUTIONAL_STATEMENT_AR}
             </p>
+
+            {/* ── Recipient name container ── */}
             <div
               className="cert-name-box mx-auto mt-2 w-[86%] max-w-2xl rounded-2xl border-2 px-6 py-3 text-center sm:w-[80%]"
               style={{
@@ -402,9 +319,6 @@ export function CertificateSheet({
                 boxShadow: `inset 0 0 0 1px ${gold}55`,
               }}
             >
-              <p className="text-[11px] font-bold tracking-wide text-slate-500">
-                {CERT_RECIPIENT_LABEL_AR}
-              </p>
               <p
                 className="cert-name mt-0.5 break-words text-3xl font-extrabold leading-snug sm:text-[2.5rem]"
                 style={{ color: CERT_INK }}
@@ -413,15 +327,13 @@ export function CertificateSheet({
               </p>
             </div>
 
-            {/* ── Completion statement + program title ── */}
+            {/* ── Gender-correct completion statement + the course title ALONE ──
+                (the generic «دورة تدريبية» phrase is never printed) ── */}
             <div className="cert-statement relative z-10 mt-4 text-center sm:mt-5">
               <p className="text-[13px] leading-7 text-slate-700 sm:text-sm">
-                {CERT_COMPLETION_STATEMENT_AR}
+                {view.completionStatement}
               </p>
               <p className="mt-1 text-lg font-extrabold leading-8 sm:text-xl">
-                {view.contentSubtitle ? (
-                  <span className="text-slate-800">{view.contentSubtitle} </span>
-                ) : null}
                 {view.contentTitle ? (
                   <>
                     «<span style={{ color: brand }}>{view.contentTitle}</span>»
@@ -430,27 +342,13 @@ export function CertificateSheet({
                   <span className="text-slate-400">—</span>
                 )}
               </p>
-              <p className="mt-1.5 text-xs leading-6 text-slate-600 sm:text-[13px]">
-                {CERT_PD_STATEMENT_AR}
-                <br />
-                بمكتب التطوير التربوي في {view.school.nameAr}
-                {view.branchName ? (
-                  <>
-                    {" "}— فرع {view.branchName}
-                  </>
-                ) : null}
-                .
-              </p>
-              {descriptionText ? (
-                <p className="cert-desc mx-auto mt-1.5 max-w-2xl text-[11px] leading-5 text-slate-400">
-                  {descriptionText}
-                </p>
-              ) : null}
             </div>
 
-            {/* ── Information strip: completion date · training hours · certificate number ── */}
+            {/* ── Information strip: EXACTLY two equal sections with one
+                center divider — completion date (right) · training hours
+                (left). The legacy validity/platform field is gone. ── */}
             <div
-              className="cert-info-grid relative z-10 mx-auto mt-4 grid max-w-3xl grid-cols-1 overflow-hidden rounded-2xl border sm:mt-5 sm:grid-cols-3 sm:divide-x sm:divide-x-reverse"
+              className="cert-info-grid relative z-10 mx-auto mt-4 grid max-w-3xl grid-cols-1 overflow-hidden rounded-2xl border sm:mt-5 sm:grid-cols-2 sm:divide-x sm:divide-x-reverse"
               style={{ borderColor: `${brand}33`, backgroundColor: "#F8FAFC" }}
             >
               <div className="flex items-center justify-center gap-3 px-4 py-3">
@@ -480,68 +378,26 @@ export function CertificateSheet({
                   </p>
                 </div>
               </div>
-              <div
-                className="flex items-center justify-center gap-3 border-t px-4 py-3 sm:border-t-0"
-                style={{ borderColor: `${brand}1A` }}
-              >
-                <FileBadge className="size-6 shrink-0" style={{ color: brand }} aria-hidden />
-                <div className="text-center">
-                  <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
-                    رقم الشهادة
-                  </p>
-                  <p
-                    dir="ltr"
-                    className="mt-0.5 font-mono text-[13px] font-extrabold tracking-wider"
-                    style={{ color: CERT_INK }}
-                  >
-                    {view.certificateNumber}
-                  </p>
-                </div>
-              </div>
             </div>
 
-            {/* ── Bottom row (RTL): supervisor (right) · branch manager · seal (center) · school manager · QR (left) ── */}
+            {/* ── Bottom rail (RTL): school-management signature (right,
+                signer = the teacher's actual Branch Manager, printed title
+                «مدير المدرسة») · QR verification (center) · supervisor
+                signature (left) — the reference composition. ── */}
             <div
-              className="cert-bottom relative z-10 mt-5 grid grid-cols-2 items-end gap-x-3 gap-y-4 border-t pt-4 sm:grid-cols-[1fr_1fr_auto_1fr_auto]"
+              className="cert-bottom relative z-10 mt-5 grid grid-cols-1 items-end gap-y-4 border-t pt-4 sm:grid-cols-[1fr_auto_1fr]"
               style={{ borderColor: `${gold}66` }}
             >
+              {/* School-management signature — the NAME is the teacher's
+                  Branch Manager (live server-side resolution through the
+                  branch); the printed title is the document wording
+                  «مدير المدرسة». Never the General Manager, never another
+                  branch's manager; honest placeholder while missing. */}
               <div className="flex justify-center">
                 <SignatureColumn
-                  roleLabel="المشرف التربوي"
-                  name={view.supervisorName}
-                  hint="التوقيع"
-                  brand={brand}
-                />
-              </div>
-
-              {/* Branch Manager — resolved through the teacher's branch
-                  (teacher → branch → manager). When absent the column
-                  degrades to the honest placeholder — never the school
-                  manager's name, never another branch's manager. */}
-              <div className="flex justify-center">
-                <SignatureColumn
-                  roleLabel="مدير الفرع"
+                  roleLabel={CERT_SCHOOL_SIGNATURE_TITLE_AR}
                   name={view.branchManagerName}
-                  hint={view.branchName ? "التوقيع" : "عند إسناد الفرع"}
-                  brand={brand}
-                />
-              </div>
-
-              <div className="cert-seal-wrap flex flex-col items-center">
-                <SchoolSeal
-                  nameAr={view.school.nameAr}
-                  nameEn={view.school.nameEn}
-                  logoUrl={view.school.logoUrl}
-                  brand={brand}
-                />
-                <p className="mt-1 text-[9px] font-semibold text-slate-400">الختم الرسمي</p>
-              </div>
-
-              <div className="flex justify-center">
-                <SignatureColumn
-                  roleLabel={view.schoolSignatoryTitle ?? "مدير المدرسة"}
-                  name={view.schoolSignatoryName}
-                  hint="التوقيع والاعتماد"
+                  hint={view.branchManagerName ? "التوقيع والاعتماد" : "عند إسناد مدير الفرع"}
                   brand={brand}
                 />
               </div>
@@ -574,10 +430,20 @@ export function CertificateSheet({
                   {verifyUrl}
                 </p>
               </div>
+
+              <div className="flex justify-center">
+                <SignatureColumn
+                  roleLabel="المشرف التربوي"
+                  name={view.supervisorName}
+                  hint="التوقيع"
+                  brand={brand}
+                />
+              </div>
             </div>
 
             <p className="cert-footline relative z-10 mt-3 text-center text-[9.5px] font-medium text-slate-400">
-              {PLATFORM_NAME_AR} — {PLATFORM_SUBTITLE_AR} · شهادة إلكترونية قابلة للتحقق عبر رمز الاستجابة السريعة أعلاه
+              {PLATFORM_NAME_AR} — {PLATFORM_SUBTITLE_AR} · رقم الشهادة:{" "}
+              <span dir="ltr" className="font-mono">{view.certificateNumber}</span> · شهادة إلكترونية قابلة للتحقق عبر رمز الاستجابة السريعة أعلاه
             </p>
           </div>
         </div>

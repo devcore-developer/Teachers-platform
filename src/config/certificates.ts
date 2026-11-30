@@ -123,6 +123,7 @@ export const ELIGIBILITY_RULE_LABELS: Record<EligibilityRuleKey, string> = {
 /** Issuing-authority labels snapshot (stored on the certificate). */
 export const ISSUER_ROLE_LABELS: Record<string, string> = {
   DEVELOPMENT_OFFICE_MANAGER: "مدير مكتب التطوير",
+  SCHOOL_MANAGER: "المدير العام",
   SUPER_ADMIN: "الإدارة العامة للمنصة",
 };
 
@@ -170,19 +171,36 @@ export const DEFAULT_BRAND_COLOR = "#1D5BD6";
 /** The dominant certificate heading. */
 export const CERT_TITLE_AR = "شهادة إتمام تدريب";
 
-/** Lead-in line above the recipient name container. */
-export const CERT_GRANT_AR = "تمنح هذه الشهادة إلى";
+/**
+ * Institutional statement printed above the recipient name (exact
+ * operator wording — the development office of مدارس قرطبة الأهلية).
+ * The recipient line ends with «المعلم / المعلمة» and the name box
+ * follows, so no extra label is printed inside the box.
+ */
+export const CERT_INSTITUTIONAL_STATEMENT_AR =
+  "يشهد مكتب التطوير التربوي بمدرسة قرطبة الأهلية بأن المعلم / المعلمة";
 
-/** Recipient label printed inside the name container. */
-export const CERT_RECIPIENT_LABEL_AR = "المعلم / المعلمة:";
+/**
+ * Completion statements — the grammatical form is chosen SERVER-SIDE
+ * (getCertificateView) from the only gender data the platform keeps:
+ * the teacher's branch classification (gendersCsv). Boys-only branch →
+ * masculine, girls-only branch → feminine, mixed/unknown → the neutral
+ * «قد أنجز / أنجزت» form. Never hardcoded to one form on the sheet.
+ */
+export const CERT_COMPLETION_MASCULINE_AR =
+  "قد أنجز جميع متطلبات الدورة التدريبية";
+export const CERT_COMPLETION_FEMININE_AR =
+  "أنجزت جميع متطلبات الدورة التدريبية";
+export const CERT_COMPLETION_NEUTRAL_AR =
+  "قد أنجز / أنجزت جميع متطلبات الدورة التدريبية";
 
-/** Completion statement before the program title. */
-export const CERT_COMPLETION_STATEMENT_AR =
-  "وذلك لإتمامه/إتمامها بنجاح متطلبات البرنامج التدريبي:";
-
-/** Professional-development statement (school name appended dynamically). */
-export const CERT_PD_STATEMENT_AR =
-  "ضمن برامج التطوير المهني المقدمة عبر منصة منارة";
+/**
+ * The printed job title of the school-management signature position —
+ * intentionally «مدير المدرسة» even though the SIGNER is the teacher's
+ * BRANCH_MANAGER (platform label «مدير الفرع»). A document title, not a
+ * role label; the technical roles and permissions are untouched.
+ */
+export const CERT_SCHOOL_SIGNATURE_TITLE_AR = "مدير المدرسة";
 
 /** English institutional names for the header columns. */
 export const DEV_OFFICE_NAME_EN = "Educational Development Office";

@@ -29,8 +29,14 @@ export type Role = (typeof ROLE_KEYS)[number];
 export const ROLE_LABELS: Record<Role, string> = {
   SUPER_ADMIN: "مدير المنصة",
   DEVELOPMENT_OFFICE_MANAGER: "مدير مكتب التطوير",
-  SCHOOL_MANAGER: "مدير مدرسة",
-  BRANCH_MANAGER: "مدير فرع",
+  // Official display names (product decision): the SCHOOL_MANAGER is the
+  // school's General Manager «المدير العام» (school-wide authority), while
+  // BRANCH_MANAGER stays strictly «مدير الفرع» (one branch). Display-only:
+  // the technical role keys and every authorization rule are unchanged,
+  // and the PRINTED certificate signature title («مدير المدرسة») is a
+  // separate document wording — see config/certificates.ts.
+  SCHOOL_MANAGER: "المدير العام",
+  BRANCH_MANAGER: "مدير الفرع",
   IT_COORDINATOR: "منسق تقنية المعلومات",
   EDUCATIONAL_DEPUTY: "الوكيل التعليمي",
   EDUCATIONAL_SUPERVISOR: "المشرف التربوي",

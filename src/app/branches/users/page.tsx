@@ -31,7 +31,7 @@ export default async function BranchUsersPage() {
     <div>
       <PageHeader
         title={branch ? `مستخدمو فرع ${branch.nameAr}` : "مستخدمو الفرع"}
-        description="معلمو فرعك ومشرفوه التربويون — عرض ومتابعة فقط؛ إنشاء الحسابات وإدارتها من صلاحيات مدير المدرسة."
+        description="معلمو فرعك ومشرفوه التربويون — عرض ومتابعة فقط؛ إنشاء الحسابات وإدارتها من صلاحيات المدير العام."
         breadcrumbs={[{ label: "الرئيسية" }, { label: "مستخدمو الفرع" }]}
       />
 

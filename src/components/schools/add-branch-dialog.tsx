@@ -282,7 +282,7 @@ export function AddBranchDialog({ schoolId, managers }: AddBranchDialogProps) {
               </select>
             ) : (
               <p className="rounded-lg border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-                لا توجد حسابات «مدير فرع» في مدرستك بعد — أنشئها من إدارة المستخدمين ثم أعد التعيين.
+                لا توجد حسابات «مدير الفرع» في مدرستك بعد — أنشئها من إدارة المستخدمين ثم أعد التعيين.
               </p>
             )}
             {fieldErrors.branchManagerId && (

@@ -223,7 +223,6 @@ export interface ManaraCertificateProps {
 export function ManaraCertificate({ view, qrDataUrl }: ManaraCertificateProps) {
   const dateLabel = formatCompletionDate(view.issuedAt);
   const hoursLabel = formatTrainingHours(view.trainingHours);
-  const courseKind = view.contentSubtitle ?? "دورة تدريبية";
   const managerName = view.schoolSignatoryName ?? view.issuerName ?? "—";
   const managerTitle = view.schoolSignatoryTitle ?? "مدير المدرسة";
   const supervisorName = view.supervisorName ?? "—";
@@ -301,9 +300,11 @@ export function ManaraCertificate({ view, qrDataUrl }: ManaraCertificateProps) {
           <i />
           <span />
         </div>
-        <p className="mc-achieve">قدم اسمه / أثبت إنجاز جميع متطلبات الدورة التدريبية</p>
+        {/* Gender-correct completion statement — chosen SERVER-SIDE
+           from the teacher's branch classification; rendered verbatim. */}
+        <p className="mc-achieve">{view.completionStatement}</p>
         <div className="mc-course">
-          {courseKind} «{view.contentTitle ?? "—"}»
+          «{view.contentTitle ?? "—"}»
         </div>
 
         {/* --------------------------- metrics strip --------------------------- */}
