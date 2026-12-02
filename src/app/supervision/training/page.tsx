@@ -1,32 +1,38 @@
-import Link from "next/link";
-import { FolderPlus, MonitorPlay, Plus } from "lucide-react";
+import { FolderPlus } from "lucide-react";
 
-import {
-  EmptyHint,
-  Pill,
-  formatDate,
-  statusLabel,
-  statusTone,
-} from "@/app/supervision/supervisor-ui";
-import { DeleteTrainingButton } from "@/app/supervision/training/unified/delete-training-dialog";
-import {
-  listSupervisorCourses,
-  requireSupervisorContext,
-} from "@/lib/supervision/training";
+import { SupervisorTrainingManageListing } from "@/app/supervision/training/manage-listing";
+import { requireSupervisorContext } from "@/lib/supervision/training";
 
 export const metadata = { title: "إدارة التدريب — تدريبات مدرستك" };
 
 /**
- * Supervisor training directory. Creation happens through the ONE
- * unified page (/supervision/training/new); every row opens the SAME
- * unified page for editing — draft or published. The tenant fence
- * (own school only) is structural in the service layer.
+ * Supervisor training directory — the ONE management surface for the
+ * supervisor's own trainings (any status, drafts included), with
+ * URL-driven search/filters, Open/Manage · Edit · Delete per card.
+ *
+ * The learner-facing catalog (الأكاديمية التدريبية /academy) NO LONGER
+ * hosts this listing: /academy renders the PURE published-catalog view
+ * there — identical to what teachers see — so the supervisor browses
+ * the academy exactly as their teachers do, while management stays on
+ * its own page. Creation happens through the ONE unified page
+ * (/supervision/training/new); every row opens the SAME unified page
+ * for editing — draft or published. The tenant fence (own school only)
+ * is structural in the service layer.
  */
-export default async function SupervisorTrainingPage() {
+export default async function SupervisorTrainingPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const ctx = await requireSupervisorContext();
 
-  const courses = await listSupervisorCourses(ctx, { page: 1 });
-  const rows = courses.ok ? courses.data.rows : [];
+  const params = await searchParams;
+  const flat = Object.fromEntries(
+    Object.entries(params).map(([key, value]) => [
+      key,
+      Array.isArray(value) ? (value[0] ?? "") : (value ?? ""),
+    ])
+  );
 
   return (
     <div className="space-y-6">
@@ -38,81 +44,24 @@ export default async function SupervisorTrainingPage() {
             والفيديوهات والمرفقات والاختبار وقياس الأثر) ثم انشره لمعلميك.
           </p>
         </div>
-        <Link
-          href="/supervision/training/new"
-          className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-4 py-2.5 text-sm font-bold text-white transition-colors hover:bg-brand-700"
+        <a
+          href="/academy"
+          className="inline-flex items-center gap-1.5 rounded-lg border bg-card px-3.5 py-2 text-xs font-bold text-brand-700 transition-colors hover:bg-brand-50"
         >
-          <Plus className="size-4" aria-hidden="true" />
-          إنشاء تدريب جديد
-        </Link>
+          الأكاديمية التدريبية — كما يراها المعلمون
+        </a>
       </header>
 
-      <section className="rounded-xl border bg-card">
-        <div className="flex items-center justify-between gap-2 border-b px-4 py-3">
-          <h2 className="text-sm font-black text-foreground">
-            تدريبات مدرستك ({rows.length})
-          </h2>
-        </div>
-        <div className="p-4">
-          {rows.length === 0 ? (
-            <EmptyHint
-              title="لا توجد تدريبات بعد"
-              description="أنشئ أول تدريب من زر «إنشاء تدريب جديد» — يبدأ مسودة حتى نشره."
-            />
-          ) : (
-            <ul className="grid gap-3 md:grid-cols-2">
-              {rows.map((course) => (
-                <li key={course.id} className="rounded-xl border p-4">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-black text-foreground">
-                        {course.titleAr}
-                      </p>
-                      <p className="mt-0.5 text-[11px] text-muted-foreground">
-                        {course.programName ? `${course.programName} · ` : ""}
-                        آخر تحديث {formatDate(course.updatedAt)}
-                      </p>
-                    </div>
-                    <Pill tone={statusTone(course.status)}>
-                      {statusLabel(course.status)}
-                    </Pill>
-                  </div>
-                  <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-                    <span className="rounded-full bg-muted px-2 py-0.5">
-                      {course.sectionsCount} أقسام
-                    </span>
-                    <span className="rounded-full bg-muted px-2 py-0.5">
-                      {course.lessonsCount} دروس
-                    </span>
-                    {course.estimatedHours && (
-                      <span className="rounded-full bg-muted px-2 py-0.5">
-                        {course.estimatedHours} ساعات
-                      </span>
-                    )}
-                  </div>
-                  {/* Edit (blue, brand) and Delete (red, destructive) sit
-                      side by side — clicking Delete NEVER deletes directly,
-                      it opens the secure confirmation dialog first. */}
-                  <div className="mt-3 flex flex-wrap items-center gap-2">
-                    <Link
-                      href={`/supervision/training/${course.id}`}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-bold text-white transition-colors hover:bg-brand-700"
-                    >
-                      <MonitorPlay className="size-3.5" aria-hidden="true" />
-                      فتح الصفحة الموحدة
-                    </Link>
-                    <DeleteTrainingButton
-                      courseId={course.id}
-                      courseTitle={course.titleAr}
-                      lessonsCount={course.lessonsCount}
-                    />
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      </section>
+      {/* The ONE unified listing (search/filters, Open · Edit · Delete,
+          drafts included) — the management surface this page owns. */}
+      <SupervisorTrainingManageListing
+        ctx={ctx}
+        q={flat.q}
+        category={flat.category}
+      />
+
+      {/* The listing's header carries the primary «إنشاء تدريب جديد»
+          button — no duplicate CTA here. */}
 
       <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
         <FolderPlus className="size-3.5 shrink-0" aria-hidden="true" />

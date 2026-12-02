@@ -20,22 +20,21 @@ import {
 } from "@/app/supervision/supervisor-ui";
 import { DeleteTrainingButton } from "@/app/supervision/training/unified/delete-training-dialog";
 import { TRAINING_DOMAINS } from "@/config/training-domains";
-import { requireUser } from "@/lib/auth/session";
 import {
   listSupervisorAcademyTrainings,
   type SupervisorAcademyTrainingRow,
+  type SupervisorTrainingContext,
 } from "@/lib/supervision/training";
 
 /* ------------------------------------------------------------------ */
-/* Training Academy — the Educational Supervisor's ONE unified          */
-/* training listing.                                                    */
+/* Training Management — the Educational Supervisor's ONE unified       */
+/* training listing (rendered on /supervision/training).                */
 /*                                                                      */
-/* This section IS the supervisor's Training Academy: every training    */
-/* they created (any status — drafts included) appears here EXACTLY     */
-/* ONCE. The public published-course catalog below the page is NOT      */
-/* rendered for supervisors anymore (see academy/page.tsx) — it was     */
-/* the second listing that re-showed their own published trainings and  */
-/* made the same training appear twice.                                 */
+/* Every training they created (any status — drafts included) appears   */
+/* here EXACTLY ONCE. The public /academy page no longer hosts this     */
+/* listing: it renders the PURE learner catalog there so the supervisor */
+/* browses the academy EXACTLY as their teachers do — management lives  */
+/* on its own page, learner view on its own page.                       */
 /*                                                                      */
 /* ONE data path only: the same tenant-fenced supervision service       */
 /* (listSupervisorAcademyTrainings). The URL-driven search/filters      */
@@ -43,15 +42,14 @@ import {
 /* no parallel rendering logic.                                         */
 /*                                                                      */
 /* Every card carries the full management set WITHOUT opening the       */
-/* training first:                                                     */
+/* training first:                                                      */
 /*   • Open/Manage — the unified workspace (/supervision/training/id),  */
 /*   • Edit        — the SAME unified page deep-linked straight to the  */
 /*                   editable info form (#training-info anchor),        */
 /*   • Delete      — the EXISTING secure confirmation dialog reused     */
-/*                   (same action, same service, same DELETE word;      */
-/*                   redirectTo keeps the supervisor on /academy after  */
-/*                   the deletion commits).                             */
-/* Rendered on /academy; every other role never sees this section.      */
+/*                   (same action, same service, same DELETE word; the  */
+/*                   button's default redirectTo keeps the supervisor   */
+/*                   HERE on /supervision/training after deletion).     */
 /* ------------------------------------------------------------------ */
 
 /** Same field styling as the shared catalog filters (blue brand). */
@@ -60,24 +58,16 @@ const selectClass =
 const inputClass =
   "h-9 w-full rounded-lg border border-input bg-background px-3 pe-8 text-sm shadow-xs outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30";
 
-export async function AcademySupervisorTrainings({
+export async function SupervisorTrainingManageListing({
+  ctx,
   q = "",
   category = "",
 }: {
+  /** Session-resolved supervisor context (requireSupervisorContext). */
+  ctx: SupervisorTrainingContext;
   q?: string;
   category?: string;
 }) {
-  const user = await requireUser();
-  if (user.role !== "EDUCATIONAL_SUPERVISOR" || !user.schoolId) return null;
-
-  // Same shape requireSupervisorContext builds — already role-guarded above.
-  const ctx = {
-    id: user.id,
-    name: user.name,
-    role: "EDUCATIONAL_SUPERVISOR" as const,
-    schoolId: user.schoolId,
-  };
-
   const allTrainings = await listSupervisorAcademyTrainings(ctx);
 
   /* URL-driven narrowing of the ONE listing (display-level filter on
@@ -124,7 +114,7 @@ export async function AcademySupervisorTrainings({
           category options are the supervisor training domains actually
           stored in Course.category for trainings created here. */}
       <form
-        action="/academy"
+        action="/supervision/training"
         method="get"
         className="flex flex-wrap items-end gap-2 border-b border-brand-600/20 px-4 py-3"
       >
@@ -168,7 +158,7 @@ export async function AcademySupervisorTrainings({
         </button>
         {isFiltered && (
           <a
-            href="/academy"
+            href="/supervision/training"
             className="inline-flex h-9 items-center gap-1.5 rounded-lg border px-3.5 text-xs font-bold text-muted-foreground transition-colors hover:bg-accent"
           >
             <X className="size-3.5" aria-hidden="true" />
@@ -248,8 +238,8 @@ function TrainingCard({ training }: { training: SupervisorAcademyTrainingRow }) 
       {/* Open/Manage (blue) + Edit (blue outline, jumps straight to the
           editable info form) + Delete (red outline) sit side by side.
           Delete NEVER deletes directly — it opens the SAME secure
-          confirmation dialog used in Training Management, and after the
-          deletion commits the supervisor stays HERE on /academy. */}
+          confirmation dialog used here before, and after the deletion
+          commits the supervisor stays HERE on /supervision/training. */}
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <Link
           href={`/supervision/training/${training.id}`}
@@ -269,7 +259,6 @@ function TrainingCard({ training }: { training: SupervisorAcademyTrainingRow }) 
           courseId={training.id}
           courseTitle={training.titleAr}
           lessonsCount={training.lessonsCount}
-          redirectTo="/academy"
         />
       </div>
     </li>

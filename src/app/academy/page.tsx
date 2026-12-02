@@ -12,7 +12,6 @@ import {
 import { PageHeader } from "@/components/layout/page-header";
 import { CatalogFilters } from "@/components/training/catalog-filters";
 import { EmptyState } from "@/components/platform/empty-state";
-import { AcademySupervisorTrainings } from "@/app/academy/supervisor-trainings";
 import { requireUser } from "@/lib/auth/session";
 import { db } from "@/lib/db";
 import { listPublishedCourses } from "@/lib/training/service";
@@ -31,15 +30,16 @@ export const metadata = {
  * visible to the viewer's school (or platform-wide) are listed; drafts
  * and archived courses never reach this page. Filters are URL-driven.
  *
- * EDUCATIONAL_SUPERVISOR is the ONE exception — and deliberately so:
- * the supervisor's academy renders a SINGLE unified listing (their own
- * trainings, any status, with search/filters and full card actions in
- * AcademySupervisorTrainings). The published catalog used to render
- * BELOW that section as well, re-showing the supervisor's own
- * published trainings as a second set of cards — the duplicate
- * listing. The fix is structural, not cosmetic: for supervisors the
- * catalog queries are skipped entirely and the catalog JSX is never
- * rendered — no CSS hiding, no duplicated data path.
+ * EDUCATIONAL_SUPERVISOR sees the EXACT SAME page as the teacher — no
+ * management widget, no extra header buttons, nothing supervisor-only
+ * on this route: the identical catalog query (listPublishedCourses —
+ * school + platform scope, visibility rules enforced inside the
+ * service), the same CatalogFilters and the same course cards — so the
+ * supervisor browses the academy and sees EXACTLY what their teachers
+ * see. Their own-trainings management listing (drafts included, with
+ * search/filters and edit/delete actions) lives on its own page,
+ * /supervision/training — management and learner view are two separate
+ * surfaces and never mix.
  *
  * Supervisor-training visibility (IT assignment rule) is enforced
  * SERVER-SIDE inside listPublishedCourses; this page only adds the
@@ -66,7 +66,6 @@ export default async function AcademyPage({
 
   const isManager =
     user.role === "SUPER_ADMIN" || user.role === "DEVELOPMENT_OFFICE_MANAGER";
-  const isSupervisor = user.role === "EDUCATIONAL_SUPERVISOR";
   const isTeacher = user.role === "TEACHER";
 
   // Honest unassigned hint (Task: clear message when appropriate) — one
@@ -80,37 +79,35 @@ export default async function AcademyPage({
       )?.supervisor.name ?? null
     : null;
 
-  /* Catalog data — fetched ONLY for non-supervisor roles. The
-   * supervisor never sees the catalog, so its queries are skipped
-   * entirely (no unnecessary data duplication). */
-  const result = isSupervisor
-    ? null
-    : await listPublishedCourses(viewer, {
-        q: flat.q,
-        category: flat.category,
-        programId: flat.programId,
-        mine,
-        page: Number.parseInt(flat.page || "1", 10) || 1,
-      });
+  /* Catalog data — the SAME query for every role. The supervisor gets
+   * the identical learner-facing catalog (school + platform scope,
+   * visibility rules enforced inside the service); drafts/edit actions
+   * live only on /supervision/training, never here. */
+  const result = await listPublishedCourses(viewer, {
+    q: flat.q,
+    category: flat.category,
+    programId: flat.programId,
+    mine,
+    page: Number.parseInt(flat.page || "1", 10) || 1,
+  });
 
-  // Program filter options — published programs in the viewer's scope.
+  // Program filter options — published programs in the viewer's scope
+  // (identical for teachers, supervisors, managers and admins).
   const programs: { id: string; nameAr: string; schoolId: string | null }[] =
-    isSupervisor
-      ? []
-      : await db.trainingProgram.findMany({
-          where:
-            user.role === "SUPER_ADMIN"
-              ? { status: "PUBLISHED" }
-              : {
-                  status: "PUBLISHED",
-                  OR: [
-                    { schoolId: null },
-                    ...(user.schoolId ? [{ schoolId: user.schoolId }] : []),
-                  ],
-                },
-          select: { id: true, nameAr: true, schoolId: true },
-          orderBy: { nameAr: "asc" },
-        });
+    await db.trainingProgram.findMany({
+      where:
+        user.role === "SUPER_ADMIN"
+          ? { status: "PUBLISHED" }
+          : {
+              status: "PUBLISHED",
+              OR: [
+                { schoolId: null },
+                ...(user.schoolId ? [{ schoolId: user.schoolId }] : []),
+              ],
+            },
+      select: { id: true, nameAr: true, schoolId: true },
+      orderBy: { nameAr: "asc" },
+    });
 
   function pageHref(page: number): string {
     const sp = new URLSearchParams(
@@ -135,28 +132,14 @@ export default async function AcademyPage({
               <MonitorPlay className="size-4" aria-hidden="true" />
               إدارة الدورات
             </Link>
-          ) : isSupervisor ? (
-            <Link
-              href="/supervision/training/new"
-              className="inline-flex items-center gap-1.5 rounded-lg border bg-card px-3.5 py-2 text-xs font-bold text-brand-700 transition-colors hover:bg-brand-50"
-            >
-              <MonitorPlay className="size-4" aria-hidden="true" />
-              إنشاء تدريب جديد
-            </Link>
           ) : undefined
         }
       />
 
       <div className="space-y-6">
-        {/* 1) The supervisor's ONE unified training listing — their own
-            trainings (any status), with search/filters and full card
-            actions (Open/Manage, Edit, Delete). Rendered for the
-            supervisor only; returns null for every other role. */}
-        <AcademySupervisorTrainings q={flat.q} category={flat.category} />
-
-        {/* 2) Unassigned-teacher hint — the catalog they see below has
-            no supervisor-authored trainings by the server-enforced
-            rule; say so honestly instead of a silently smaller list. */}
+        {/* 1) Unassigned-teacher hint — the catalog below has no
+            supervisor-authored trainings by the server-enforced rule;
+            say so honestly instead of a silently smaller list. */}
         {isTeacher && !assignedSupervisorName && (
           <div
             role="status"
@@ -171,10 +154,14 @@ export default async function AcademyPage({
           </div>
         )}
 
-        {/* 3) The public catalog — untouched for every OTHER role
-            (teachers, managers, admins). NEVER rendered for the
-            supervisor: it re-showed their own published trainings as
-            the duplicated second listing. */}
+        {/* 2) The public catalog — the SAME learner-facing page for
+            EVERY role (teachers, supervisors, managers, admins): same
+            filters, same cards, same pagination. The supervisor's
+            management listing lives on /supervision/training, so THIS
+            page is identical to what a teacher opens — that is the
+            whole point: the supervisor sees exactly what teachers see
+            (visibility rules are still enforced server-side inside the
+            service). */}
         {result && (
           <>
             <CatalogFilters
