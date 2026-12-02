@@ -163,7 +163,13 @@ export function TrainingVideosSection({
 
       {videoRows.length === 0 && !adding && (
         <p className="rounded-lg border border-dashed bg-muted/30 px-4 py-5 text-center text-[11px] text-muted-foreground">
-          لا فيديوهات بعد — أضف أول فيديو من الأسفل.
+          {/* Delivery-type-conditional copy — live/in-person trainings are
+              NEVER required to carry a recorded video (server matches). */}
+          {(workspace.course.trainingType ?? "") === "VIRTUAL_LIVE" ||
+          workspace.course.trainingType === "IN_PERSON" ||
+          workspace.course.trainingType === "OTHER"
+            ? "لا فيديوهات مسجّلة — التدريبات المباشرة والحضورية لا تشترط فيديو، ويمكنك النشر بدونها."
+            : "لا فيديوهات بعد — أضف أول فيديو من الأسفل."}
         </p>
       )}
 

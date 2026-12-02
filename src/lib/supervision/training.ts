@@ -129,6 +129,9 @@ async function courseInScope(
   status: string;
   publishedAt: Date | null;
   coverAttachmentId: string | null;
+  /** VIRTUAL_LIVE | RECORDED | IN_PERSON | OTHER — null = legacy row.
+   * Drives the delivery-type-conditional publish requirements. */
+  trainingType: string | null;
 } | null> {
   const course = await db.course.findUnique({
     where: { id: courseId },
@@ -138,6 +141,7 @@ async function courseInScope(
       status: true,
       publishedAt: true,
       coverAttachmentId: true,
+      trainingType: true,
     },
   });
   if (!course || course.schoolId === null || course.schoolId !== ctx.schoolId) {
@@ -1623,7 +1627,16 @@ export async function publishSupervisorTraining(
       select: { id: true, isPublished: true },
     }),
   ]);
-  if (sectionCount < 1 || lessons.length < 1) {
+  // Delivery-type-conditional content requirement: RECORDED trainings
+  // must carry at least one section + lesson (their content IS the
+  // recorded material). VIRTUAL_LIVE / IN_PERSON / OTHER trainings have
+  // no recorded content by definition — the meeting link stays OPTIONAL
+  // and a recorded video is NEVER a prerequisite, so they may publish
+  // (exam included) with zero lessons. Legacy rows (trainingType null,
+  // created before the unified page) keep the original requirement.
+  const requiresRecordedContent =
+    course.trainingType === null || course.trainingType === "RECORDED";
+  if (requiresRecordedContent && (sectionCount < 1 || lessons.length < 1)) {
     return fail(
       "لا يمكن النشر — أضف فيديو تدريب واحدًا على الأقل (أو درسًا) قبل النشر",
       "PUBLISH_BLOCKED"

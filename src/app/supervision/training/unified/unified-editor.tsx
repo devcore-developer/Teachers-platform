@@ -294,6 +294,14 @@ export function UnifiedTrainingEditor({
 
   const trainingType = course.trainingType ?? "";
   const isLiveType = trainingType === "" || trainingType === "VIRTUAL_LIVE";
+  // Delivery-type-conditional content requirement — mirrors the SERVER
+  // rule in publishSupervisorTraining: RECORDED (and legacy null)
+  // trainings must carry at least one lesson before the server accepts
+  // a publish; VIRTUAL_LIVE / IN_PERSON / OTHER trainings have no
+  // recorded content and publish with zero lessons (a recorded video is
+  // never their prerequisite — the meeting link stays optional).
+  const requiresRecordedContent =
+    course.trainingType === null || course.trainingType === "RECORDED";
   // Must match SUPERVISOR_DRAFT_TITLE in lib/supervision/training.ts
   // (kept as a literal here — server modules cannot cross the RSC
   // boundary into this client component).
@@ -573,6 +581,7 @@ export function UnifiedTrainingEditor({
         courseId={courseId}
         status={status}
         lessonsCount={countLessons(workspace)}
+        requiresRecordedContent={requiresRecordedContent}
         liveNeedsMeeting={
           isLiveType && course?.meetingUrl === null && status === "PUBLISHED"
         }
@@ -786,11 +795,18 @@ function PublishBar({
   courseId,
   status,
   lessonsCount,
+  requiresRecordedContent,
   liveNeedsMeeting,
 }: {
   courseId: string;
   status: string;
   lessonsCount: number;
+  /** RECORDED (and legacy null) trainings require ≥1 lesson before the
+   * server accepts a publish — mirror the server gate so the button is
+   * only disabled when the server would actually reject. Live/in-person/
+   * other types publish with zero lessons (no recorded-video
+   * prerequisite). */
+  requiresRecordedContent: boolean;
   /** Live-type training published without a meeting link — surfaced here
    *  so the publish card is the final element of the page. */
   liveNeedsMeeting?: boolean;
@@ -835,14 +851,17 @@ function PublishBar({
           </h2>
           <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
             يتحقق الخادم من المحتوى والاختبار وأداة القياس ثم ينشرها جميعًا معًا
-            داخل معاملة واحدة — {lessonsCount} عنصر محتوى جاهز.
+            داخل معاملة واحدة —{" "}
+            {requiresRecordedContent
+              ? `${lessonsCount} عنصر محتوى جاهز.`
+              : "هذا التدريب مباشر/حضوري ولا يشترط فيديو مسجلًا أو دروسًا قبل النشر، ورابط الاجتماع اختياري."}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
           {status !== "PUBLISHED" && status !== "ARCHIVED" && (
             <button
               type="button"
-              disabled={pending || lessonsCount === 0}
+              disabled={pending || (requiresRecordedContent && lessonsCount === 0)}
               onClick={() =>
                 run(
                   () => publishSupervisorTrainingAction({ courseId }),
