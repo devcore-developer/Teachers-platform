@@ -4,6 +4,7 @@ import { headers } from "next/headers";
 import { revalidatePath } from "next/cache";
 
 import { requireAdminContext, type AdminContext } from "@/lib/auth/dev-admin";
+import { resolveAppBaseUrl } from "@/lib/registration-links/url";
 import {
   createRegistrationLink,
   registrationLinkUrl,
@@ -26,12 +27,15 @@ export interface RegistrationLinkActionState {
   code?: string;
 }
 
-/** Absolute app base URL from request headers (no env needed). */
+/**
+ * Absolute app base URL for minted registration links. Delegates to the
+ * hardened resolver (env override → forwarded headers → safe protocol
+ * fallback) instead of trusting the raw Host header — a proxy that
+ * omits x-forwarded-host/proto used to mint http://<wrong-host> links,
+ * which behaved differently per device/network.
+ */
 async function appBaseUrl(): Promise<string> {
-  const h = await headers();
-  const host = h.get("x-forwarded-host") ?? h.get("host") ?? "localhost:3000";
-  const proto = h.get("x-forwarded-proto") ?? "http";
-  return `${proto}://${host}`;
+  return resolveAppBaseUrl(await headers());
 }
 
 async function actor(): Promise<AdminContext> {

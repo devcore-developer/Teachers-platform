@@ -1,9 +1,13 @@
 import type { CSSProperties } from "react";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { cookies, headers } from "next/headers";
 import { CircleOff, Clock, GraduationCap, Link2Off } from "lucide-react";
 
 import { AuthCard } from "@/components/auth/auth-card";
+import { clientClassFromUserAgent } from "@/lib/auth/public-routes";
+import { hashToken } from "@/lib/auth/one-time-tokens";
+import { SESSION_COOKIE } from "@/lib/auth/token";
 import {
   resolveRegisterBranding,
   resolveRegisterEntry,
@@ -41,6 +45,27 @@ export default async function RegisterPage({
   const wrapperStyle = resolved.cssVars as CSSProperties;
 
   const entry = await resolveRegisterEntry(rawParam);
+
+  /* [register-access] diagnostic line — production evidence for the
+   * "registration link opens the login page on some devices" class of
+   * reports. SAFE by design: the raw token is NEVER logged (only the
+   * first 12 hex chars of its SHA-256 — enough to correlate a specific
+   * link without leaking it), the session is a boolean PRESENCE flag
+   * (cookie value never read), and the client is a coarse UA class —
+   * no raw user-agent, no IP, no PII. The proxy logs the same request
+   * earlier in the pipeline; comparing the two lines localizes any
+   * device-dependent loss to a layer (proxy saw it → Next handled it;
+   * proxy silent → the redirect/URL loss happened OUTSIDE the app). */
+  const hasSession = Boolean((await cookies()).get(SESSION_COOKIE)?.value);
+  const clientClass = clientClassFromUserAgent(
+    (await headers()).get("user-agent")
+  );
+  console.info(
+    `[register-access] page outcome=${
+      entry.kind === "token" ? entry.resolution.status : entry.kind
+    } fingerprint=${hashToken((rawParam ?? "").trim()).slice(0, 12)} ` +
+      `hasSession=${hasSession} client=${clientClass}`
+  );
 
   if (entry.kind === "token" && entry.resolution.status === "valid") {
     return (

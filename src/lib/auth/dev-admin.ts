@@ -236,3 +236,69 @@ export async function requireSupervisorContext(): Promise<SupervisorTrainingCont
 
   redirect("/forbidden");
 }
+
+/* ------------------------------------------------------------------ */
+/* TRAINING-STAFF context — supervisor + the two school managers        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The training-management staff: the EDUCATIONAL_SUPERVISOR plus the
+ * two school-scoped managers (SCHOOL_MANAGER = المدير العام and
+ * DEVELOPMENT_OFFICE_MANAGER = مدير مكتب التطوير).
+ *
+ * WHY one wider context: course CONTENT management (sections, lessons,
+ * videos, attachments, policy, publish) lives exclusively in the
+ * supervision training service — the legacy admin service has no such
+ * functions. Admitting the two managers through THIS context gives them
+ * the required school-wide management reach WITHOUT widening any other
+ * admin surface: every service write still re-verifies tenancy, and the
+ * OWNERSHIP rule (a supervisor may mutate only their own courses) is
+ * enforced inside the service on every mutation — managers pass the
+ * ownership gate by role, supervisors by createdById.
+ *
+ * STRUCTURAL GUARANTEES (unchanged):
+ *   • identity + school come from the DB session, never the client;
+ *   • the school fence is re-checked against every record
+ *     (courseInScope / trainingScopeError / assessmentScopeError);
+ *   • platform-wide records (schoolId null) stay SUPER_ADMIN-only;
+ *   • TEACHER / IT_COORDINATOR / deputy / branch roles never receive
+ *     this context (redirect to /forbidden).
+ */
+export type TrainingStaffRole =
+  | "EDUCATIONAL_SUPERVISOR"
+  | "SCHOOL_MANAGER"
+  | "DEVELOPMENT_OFFICE_MANAGER";
+
+export interface TrainingStaffContext {
+  id: string;
+  name: string;
+  role: TrainingStaffRole;
+  schoolId: string;
+}
+
+/**
+ * Resolve the signed-in training-staff actor (supervisor or the two
+ * school managers) or redirect:
+ *   - unauthenticated -> /login
+ *   - any other role  -> /forbidden
+ *   - school-scoped role without a school (data anomaly) -> /forbidden
+ */
+export async function requireTrainingStaffContext(): Promise<TrainingStaffContext> {
+  const user = await requireUser();
+
+  if (
+    (user.role === "EDUCATIONAL_SUPERVISOR" ||
+      user.role === "SCHOOL_MANAGER" ||
+      user.role === "DEVELOPMENT_OFFICE_MANAGER") &&
+    user.schoolId
+  ) {
+    return {
+      id: user.id,
+      name: user.name,
+      role: user.role,
+      schoolId: user.schoolId,
+    };
+  }
+
+  redirect("/forbidden");
+}

@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   CloudUpload,
+  Eye,
   FileUp,
   GraduationCap,
   Loader2,
@@ -228,15 +229,22 @@ function statusMeta(status: string): { label: string; className: string } {
 export function UnifiedTrainingEditor({
   workspace,
   progress,
+  canManage = true,
 }: {
   /** Always backed by a persisted DRAFT course — no locked state. */
   workspace: TrainingWorkspace;
   /** Per-teacher participation/results read model (loaded server-side). */
   progress?: SupervisorTrainingProgress | null;
+  /** SERVER-resolved manage permission (canManageCourse): the owner
+   * supervisor or the two school managers. When false the WHOLE page
+   * renders read-only — every control that mutates is hidden or
+   * disabled; the server re-verifies on every mutation anyway. */
+  canManage?: boolean;
 }) {
   const router = useRouter();
   const courseId = workspace.course.id;
   const status = workspace.course.status;
+  const readOnly = !canManage;
 
   const [metaPending, setMetaPending] = React.useState(false);
   const [metaFeedback, setMetaFeedback] = React.useState<{ bad: boolean; text: string } | null>(null);
@@ -246,7 +254,7 @@ export function UnifiedTrainingEditor({
 
   async function handleMetaSave(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (metaPending) return;
+    if (metaPending || readOnly) return;
     const form = event.currentTarget;
     const data = new FormData(form);
     setMetaPending(true);
@@ -327,14 +335,17 @@ export function UnifiedTrainingEditor({
             <span className={`rounded-full border px-3 py-1 text-[11px] font-bold ${statusMeta(status).className}`}>
               {statusMeta(status).label}
             </span>
-            {/* Destructive delete — separate from the edit page itself;
-                opens the DELETE-word confirmation dialog first. */}
-            <DeleteTrainingButton
-              courseId={courseId}
-              courseTitle={isPlaceholderTitle ? "تدريب بدون عنوان" : course.titleAr}
-              lessonsCount={countLessons(workspace)}
-              size="page"
-            />
+            {!readOnly && (
+              /* Destructive delete — separate from the edit page itself;
+                  opens the DELETE-word confirmation dialog first. Hidden
+                  entirely from viewers without manage permission. */
+              <DeleteTrainingButton
+                courseId={courseId}
+                courseTitle={isPlaceholderTitle ? "تدريب بدون عنوان" : course.titleAr}
+                lessonsCount={countLessons(workspace)}
+                size="page"
+              />
+            )}
           </div>
         </div>
       </header>
@@ -346,6 +357,9 @@ export function UnifiedTrainingEditor({
         title="معلومات التدريب"
       >
         <form onSubmit={handleMetaSave} className="space-y-4" noValidate>
+          {/* readOnly viewers (non-owner supervisors) get the SAME fields
+              rendered disabled — inspectable, never editable. */}
+          <fieldset disabled={readOnly} className="min-w-0 space-y-4 border-0 p-0">
           <div className="grid gap-4 md:grid-cols-2">
             <label className="block">
               <FieldLabel text="العنوان" required />
@@ -532,43 +546,52 @@ export function UnifiedTrainingEditor({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="submit"
-              disabled={metaPending}
-              className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-brand-600 px-5 py-2 text-sm font-bold text-white shadow-sm shadow-brand-600/30 transition-colors hover:bg-brand-700 active:bg-brand-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600 disabled:cursor-not-allowed disabled:opacity-50 disabled:shadow-none"
-            >
-              {metaPending ? (
-                <>
-                  <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-                  جارٍ الحفظ…
-                </>
-              ) : (
-                <>
-                  <Save className="size-4" aria-hidden="true" />
-                  حفظ بيانات التدريب
-                </>
-              )}
-            </button>
-            {metaFeedback && <Feedback {...metaFeedback} />}
-          </div>
+          </fieldset>
+
+          {readOnly ? (
+            <p className="flex items-center gap-1.5 rounded-lg border bg-muted/30 px-3 py-2 text-[11px] font-bold text-muted-foreground">
+              <Eye className="size-3.5" aria-hidden="true" />
+              عرض فقط — حفظ بيانات التدريب متاح لمنشئ التدريب ومديري المدرسة.
+            </p>
+          ) : (
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="submit"
+                disabled={metaPending}
+                className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-brand-600 px-5 py-2 text-sm font-bold text-white shadow-sm shadow-brand-600/30 transition-colors hover:bg-brand-700 active:bg-brand-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600 disabled:cursor-not-allowed disabled:opacity-50 disabled:shadow-none"
+              >
+                {metaPending ? (
+                  <>
+                    <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                    جارٍ الحفظ…
+                  </>
+                ) : (
+                  <>
+                    <Save className="size-4" aria-hidden="true" />
+                    حفظ بيانات التدريب
+                  </>
+                )}
+              </button>
+              {metaFeedback && <Feedback {...metaFeedback} />}
+            </div>
+          )}
         </form>
       </SectionCard>
 
       {/* 4 — training videos (available immediately — draft-first) */}
-      <TrainingVideosSection courseId={courseId} workspace={workspace} />
+      <TrainingVideosSection courseId={courseId} workspace={workspace} readOnly={readOnly} />
 
       {/* 5 — training attachments (available immediately) */}
-      <TrainingAttachmentsSection courseId={courseId} workspace={workspace} />
+      <TrainingAttachmentsSection courseId={courseId} workspace={workspace} readOnly={readOnly} />
 
       {/* 6 — final assessment (available immediately) */}
-      <TrainingAssessmentSection courseId={courseId} workspace={workspace} />
+      <TrainingAssessmentSection courseId={courseId} workspace={workspace} readOnly={readOnly} />
 
       {/* 7 — impact measurement (available immediately) */}
-      <TrainingImpactSection courseId={courseId} workspace={workspace} />
+      <TrainingImpactSection courseId={courseId} workspace={workspace} readOnly={readOnly} />
 
       {/* 8 — teacher assignment */}
-      <TrainingEnrollmentSection workspace={workspace} />
+      <TrainingEnrollmentSection workspace={workspace} readOnly={readOnly} />
 
       {/* 9 — teacher participation, exam results, essay grading,
            certificates and impact responses — all in one place. */}
@@ -585,6 +608,7 @@ export function UnifiedTrainingEditor({
         liveNeedsMeeting={
           isLiveType && course?.meetingUrl === null && status === "PUBLISHED"
         }
+        readOnly={readOnly}
       />
     </div>
   );
@@ -602,9 +626,11 @@ function countLessons(workspace: TrainingWorkspace): number {
 function TrainingAttachmentsSection({
   courseId,
   workspace,
+  readOnly = false,
 }: {
   courseId: string;
   workspace: TrainingWorkspace;
+  readOnly?: boolean;
 }) {
   const router = useRouter();
   const [pendingId, setPendingId] = React.useState<string | null>(null);
@@ -651,38 +677,52 @@ function TrainingAttachmentsSection({
                   {attachment.mimeType} · {formatBytes(attachment.sizeBytes)}
                 </p>
               </div>
-              <button
-                type="button"
-                disabled={pendingId === attachment.id}
-                onClick={() => removeAttachment(attachment.id)}
-                className="inline-flex size-7 items-center justify-center rounded-lg border bg-card text-destructive transition-colors hover:bg-accent disabled:opacity-40"
-                aria-label="حذف المرفق"
-                title="حذف المرفق"
-              >
-                {pendingId === attachment.id ? (
-                  <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-                ) : (
-                  <Trash2 className="size-3.5" aria-hidden="true" />
-                )}
-              </button>
+              {!readOnly && (
+                <button
+                  type="button"
+                  disabled={pendingId === attachment.id}
+                  onClick={() => removeAttachment(attachment.id)}
+                  className="inline-flex size-7 items-center justify-center rounded-lg border bg-card text-destructive transition-colors hover:bg-accent disabled:opacity-40"
+                  aria-label="حذف المرفق"
+                  title="حذف المرفق"
+                >
+                  {pendingId === attachment.id ? (
+                    <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Trash2 className="size-3.5" aria-hidden="true" />
+                  )}
+                </button>
+              )}
             </li>
           ))}
         </ul>
       )}
 
-      <FileInput
-        onChange={() => router.refresh()}
-        attachTo={{ type: "course-attachment", courseId }}
-        label="إضافة مرفق من جهازك"
-        hint="PDF / Word / Excel / PowerPoint / MP3 وWAV / صور / نص — حتى 25 ميجابايت"
-      />
+      {readOnly ? (
+        <p className="rounded-lg border border-dashed bg-muted/30 px-4 py-3 text-center text-[11px] font-bold text-muted-foreground">
+          عرض فقط — إضافة المرفقات وحذفها متاح لمنشئ التدريب ومديري المدرسة.
+        </p>
+      ) : (
+        <FileInput
+          onChange={() => router.refresh()}
+          attachTo={{ type: "course-attachment", courseId }}
+          label="إضافة مرفق من جهازك"
+          hint="PDF / Word / Excel / PowerPoint / MP3 وWAV / صور / نص — حتى 25 ميجابايت"
+        />
+      )}
     </SectionCard>
   );
 }
 
 /* -------------------------- Enrollment ----------------------------- */
 
-function TrainingEnrollmentSection({ workspace }: { workspace: TrainingWorkspace }) {
+function TrainingEnrollmentSection({
+  workspace,
+  readOnly = false,
+}: {
+  workspace: TrainingWorkspace;
+  readOnly?: boolean;
+}) {
   const router = useRouter();
   const [selected, setSelected] = React.useState<string[]>([]);
   const [pending, setPending] = React.useState(false);
@@ -742,9 +782,13 @@ function TrainingEnrollmentSection({ workspace }: { workspace: TrainingWorkspace
         </ul>
       )}
 
-      {!published ? (
+      {!readOnly && !published ? (
         <p className="text-[11px] text-muted-foreground">
           الإسناد متاح بعد النشر — أكمل بناء التدريب ثم اضغط «نشر التدريب».
+        </p>
+      ) : readOnly ? (
+        <p className="text-[11px] text-muted-foreground">
+          عرض فقط — إسناد المعلمين متاح لمنشئ التدريب ومديري المدرسة.
         </p>
       ) : available.length === 0 ? (
         <p className="text-[11px] text-muted-foreground">
@@ -797,6 +841,7 @@ function PublishBar({
   lessonsCount,
   requiresRecordedContent,
   liveNeedsMeeting,
+  readOnly = false,
 }: {
   courseId: string;
   status: string;
@@ -810,6 +855,9 @@ function PublishBar({
   /** Live-type training published without a meeting link — surfaced here
    *  so the publish card is the final element of the page. */
   liveNeedsMeeting?: boolean;
+  /** Read-only viewers never see the publish/unpublish/archive buttons —
+   * the server rejects their calls anyway. */
+  readOnly?: boolean;
 }) {
   const router = useRouter();
   const [pending, setPending] = React.useState(false);
@@ -858,58 +906,67 @@ function PublishBar({
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          {status !== "PUBLISHED" && status !== "ARCHIVED" && (
-            <button
-              type="button"
-              disabled={pending || (requiresRecordedContent && lessonsCount === 0)}
-              onClick={() =>
-                run(
-                  () => publishSupervisorTrainingAction({ courseId }),
-                  "النشر يجعل التدريب متاحًا لمعلمي المدرسة ويفتح الرحلة الإلزامية — متابعة؟",
-                  "تم نشر التدريب بنجاح — أصبح متاحًا في قائمة معلمي المدرسة."
-                )
-              }
-              className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-5 py-2.5 text-sm font-bold text-white transition-colors hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {pending ? (
-                <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-              ) : (
-                <CloudUpload className="size-4" aria-hidden="true" />
+          {readOnly ? (
+            <p className="flex items-center gap-1.5 text-[11px] font-bold text-muted-foreground">
+              <Eye className="size-3.5" aria-hidden="true" />
+              عرض فقط — النشر والإلغاء والأرشفة متاحة لمنشئ التدريب ومديري المدرسة.
+            </p>
+          ) : (
+            <>
+              {status !== "PUBLISHED" && status !== "ARCHIVED" && (
+                <button
+                  type="button"
+                  disabled={pending || (requiresRecordedContent && lessonsCount === 0)}
+                  onClick={() =>
+                    run(
+                      () => publishSupervisorTrainingAction({ courseId }),
+                      "النشر يجعل التدريب متاحًا لمعلمي المدرسة ويفتح الرحلة الإلزامية — متابعة؟",
+                      "تم نشر التدريب بنجاح — أصبح متاحًا في قائمة معلمي المدرسة."
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-5 py-2.5 text-sm font-bold text-white transition-colors hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {pending ? (
+                    <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <CloudUpload className="size-4" aria-hidden="true" />
+                  )}
+                  نشر التدريب
+                </button>
               )}
-              نشر التدريب
-            </button>
-          )}
-          {status === "PUBLISHED" && (
-            <button
-              type="button"
-              disabled={pending}
-              onClick={() =>
-                run(
-                  () => setSupervisorCourseStatusAction({ courseId, status: "DRAFT" }),
-                  "إلغاء النشر يخفي التدريب عن المعلمين — متابعة؟",
-                  "تم إلغاء النشر — التدريب عاد إلى مسودة."
-                )
-              }
-              className="rounded-lg border bg-card px-3.5 py-2 text-xs font-bold text-muted-foreground hover:bg-accent disabled:opacity-60"
-            >
-              إلغاء النشر
-            </button>
-          )}
-          {status !== "ARCHIVED" && (
-            <button
-              type="button"
-              disabled={pending}
-              onClick={() =>
-                run(
-                  () => setSupervisorCourseStatusAction({ courseId, status: "ARCHIVED" }),
-                  "أرشفة التدريب؟ يمكن إعادته من الأرشيف لاحقًا.",
-                  "تم أرشفة التدريب."
-                )
-              }
-              className="rounded-lg border bg-card px-3.5 py-2 text-xs font-bold text-destructive hover:bg-accent disabled:opacity-60"
-            >
-              أرشفة
-            </button>
+              {status === "PUBLISHED" && (
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={() =>
+                    run(
+                      () => setSupervisorCourseStatusAction({ courseId, status: "DRAFT" }),
+                      "إلغاء النشر يخفي التدريب عن المعلمين — متابعة؟",
+                      "تم إلغاء النشر — التدريب عاد إلى مسودة."
+                    )
+                  }
+                  className="rounded-lg border bg-card px-3.5 py-2 text-xs font-bold text-muted-foreground hover:bg-accent disabled:opacity-60"
+                >
+                  إلغاء النشر
+                </button>
+              )}
+              {status !== "ARCHIVED" && (
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={() =>
+                    run(
+                      () => setSupervisorCourseStatusAction({ courseId, status: "ARCHIVED" }),
+                      "أرشفة التدريب؟ يمكن إعادته من الأرشيف لاحقًا.",
+                      "تم أرشفة التدريب."
+                    )
+                  }
+                  className="rounded-lg border bg-card px-3.5 py-2 text-xs font-bold text-destructive hover:bg-accent disabled:opacity-60"
+                >
+                  أرشفة
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>

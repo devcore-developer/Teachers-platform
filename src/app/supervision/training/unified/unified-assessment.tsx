@@ -70,9 +70,13 @@ type QuestionType = (typeof QUESTION_TYPES)[number]["value"];
 export function TrainingAssessmentSection({
   courseId,
   workspace,
+  readOnly = false,
 }: {
   courseId: string;
   workspace: TrainingWorkspace;
+  /** Read-only viewers (non-owner supervisors) see the exam content but
+   * never the create/edit/reorder/delete controls. */
+  readOnly?: boolean;
 }) {
   const assessment = workspace.assessment;
 
@@ -82,7 +86,15 @@ export function TrainingAssessmentSection({
       title="الاختبار النهائي"
     >
       {assessment ? (
-        <AssessmentEditor courseId={courseId} assessment={assessment} />
+        <AssessmentEditor
+          courseId={courseId}
+          assessment={assessment}
+          readOnly={readOnly}
+        />
+      ) : readOnly ? (
+        <p className="rounded-lg border border-dashed bg-muted/30 px-4 py-3 text-center text-[11px] font-bold text-muted-foreground">
+          لا يوجد اختبار نهائي — الإنشاء متاح لمنشئ التدريب ومديري المدرسة.
+        </p>
       ) : (
         <AssessmentCreateForm
           courseId={courseId}
@@ -212,6 +224,7 @@ type WorkspaceQuestion = NonNullable<
 function AssessmentEditor({
   courseId,
   assessment,
+  readOnly = false,
 }: {
   courseId: string;
   assessment: {
@@ -226,6 +239,7 @@ function AssessmentEditor({
     timeLimitMinutes: number | null;
     questions: WorkspaceQuestion[];
   };
+  readOnly?: boolean;
 }) {
   const router = useRouter();
   const [addingQuestion, setAddingQuestion] = React.useState(false);
@@ -283,7 +297,7 @@ function AssessmentEditor({
           <span className="whitespace-nowrap">نسبة النجاح %</span>
           <select
             value={displayPercent}
-            disabled={pending || assessment.status === "ARCHIVED"}
+            disabled={readOnly || pending || assessment.status === "ARCHIVED"}
             onChange={(event) => void changePercent(Number(event.target.value))}
             className={`${inputClass} h-8 w-20`}
           >
@@ -329,52 +343,56 @@ function AssessmentEditor({
                   </p>
                 </div>
                 <div className="flex items-center gap-1">
-                  <SmallIconButton
-                    label="تحريك لأعلى"
-                    disabled={pending || index === 0}
-                    onClick={() =>
-                      act(() =>
-                        moveSupervisorQuestionAction({
-                          assessmentId: assessment.id,
-                          questionId: question.id,
-                          direction: "up",
-                        })
-                      )
-                    }
-                  >
-                    <ArrowUp className="size-3.5" aria-hidden="true" />
-                  </SmallIconButton>
-                  <SmallIconButton
-                    label="تحريك لأسفل"
-                    disabled={pending || index === assessment.questions.length - 1}
-                    onClick={() =>
-                      act(() =>
-                        moveSupervisorQuestionAction({
-                          assessmentId: assessment.id,
-                          questionId: question.id,
-                          direction: "down",
-                        })
-                      )
-                    }
-                  >
-                    <ArrowDown className="size-3.5" aria-hidden="true" />
-                  </SmallIconButton>
-                  <SmallIconButton label="تعديل السؤال" onClick={() => setEditingQuestionId(question.id)}>
-                    <Pencil className="size-3.5" aria-hidden="true" />
-                  </SmallIconButton>
-                  <SmallIconButton
-                    label="حذف السؤال"
-                    destructive
-                    disabled={pending}
-                    onClick={async () => {
-                      if (!(await confirmDialog({ title: "حذف السؤال؟", description: "سيتم حذف هذا السؤال نهائيًا من الاختبار.", tone: "danger" }))) return;
-                      await act(() =>
-                        deleteSupervisorQuestionAction({ questionId: question.id })
-                      );
-                    }}
-                  >
-                    <Trash2 className="size-3.5" aria-hidden="true" />
-                  </SmallIconButton>
+                  {!readOnly && (
+                    <>
+                      <SmallIconButton
+                        label="تحريك لأعلى"
+                        disabled={pending || index === 0}
+                        onClick={() =>
+                          act(() =>
+                            moveSupervisorQuestionAction({
+                              assessmentId: assessment.id,
+                              questionId: question.id,
+                              direction: "up",
+                            })
+                          )
+                        }
+                      >
+                        <ArrowUp className="size-3.5" aria-hidden="true" />
+                      </SmallIconButton>
+                      <SmallIconButton
+                        label="تحريك لأسفل"
+                        disabled={pending || index === assessment.questions.length - 1}
+                        onClick={() =>
+                          act(() =>
+                            moveSupervisorQuestionAction({
+                              assessmentId: assessment.id,
+                              questionId: question.id,
+                              direction: "down",
+                            })
+                          )
+                        }
+                      >
+                        <ArrowDown className="size-3.5" aria-hidden="true" />
+                      </SmallIconButton>
+                      <SmallIconButton label="تعديل السؤال" onClick={() => setEditingQuestionId(question.id)}>
+                        <Pencil className="size-3.5" aria-hidden="true" />
+                      </SmallIconButton>
+                      <SmallIconButton
+                        label="حذف السؤال"
+                        destructive
+                        disabled={pending}
+                        onClick={async () => {
+                          if (!(await confirmDialog({ title: "حذف السؤال؟", description: "سيتم حذف هذا السؤال نهائيًا من الاختبار.", tone: "danger" }))) return;
+                          await act(() =>
+                            deleteSupervisorQuestionAction({ questionId: question.id })
+                          );
+                        }}
+                      >
+                        <Trash2 className="size-3.5" aria-hidden="true" />
+                      </SmallIconButton>
+                    </>
+                  )}
                 </div>
               </div>
             </li>
@@ -396,6 +414,10 @@ function AssessmentEditor({
             );
           }}
         />
+      ) : readOnly ? (
+        <p className="rounded-lg border border-dashed bg-muted/30 px-4 py-3 text-center text-[11px] font-bold text-muted-foreground">
+          عرض فقط — إضافة الأسئلة وتعديلها متاحة لمنشئ التدريب ومديري المدرسة.
+        </p>
       ) : (
         <button
           type="button"

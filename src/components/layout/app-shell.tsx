@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import { MobileNav } from "@/components/layout/mobile-nav";
 import { Sidebar } from "@/components/layout/sidebar";
 import { Topbar } from "@/components/layout/topbar";
+import { PUBLIC_ROUTE_PREFIXES } from "@/lib/auth/public-routes";
 import { defaultBranding } from "@/config/branding";
 import { navItems } from "@/config/navigation";
 import type { CurrentUser, NavItem, PlatformBranding } from "@/lib/types";
@@ -24,14 +25,7 @@ interface AppShellProps {
   branding?: PlatformBranding;
 }
 
-const PUBLIC_PREFIXES = [
-  "/login",
-  "/register",
-  "/verify-email",
-  "/forgot-password",
-  "/reset-password",
-  "/forbidden",
-];
+const PUBLIC_PREFIXES = PUBLIC_ROUTE_PREFIXES;
 
 /**
  * Application shell: RTL sidebar (desktop), sticky topbar with
@@ -40,7 +34,9 @@ const PUBLIC_PREFIXES = [
  *
  * Gate screens (login, registration, verification, recovery) render in
  * a minimal bare layout — this is presentation only; every security
- * decision is enforced on the server (middleware + per-page guards).
+ * decision is enforced on the server (per-page guards + the register
+ * proxy). The public prefix list is the SHARED contract from
+ * @/lib/auth/public-routes (one source of truth for shell + proxy).
  */
 export function AppShell({ children, user, allowedModuleIds, branding }: AppShellProps) {
   const resolvedBranding = branding ?? defaultBranding;
@@ -87,7 +83,7 @@ export function AppShell({ children, user, allowedModuleIds, branding }: AppShel
               {resolvedBranding.productName} — {resolvedBranding.subtitle}
             </p>
             <p className="text-xs text-muted-foreground/70">
-              منارة — منصة التنمية المهنية © 2025
+              منارة — مكتب التطوير التربوي © 2025
             </p>
           </div>
         </footer>

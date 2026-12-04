@@ -54,9 +54,13 @@ function emptyQuestion(): DraftQuestion {
 export function TrainingImpactSection({
   courseId,
   workspace,
+  readOnly = false,
 }: {
   courseId: string;
   workspace: TrainingWorkspace;
+  /** Read-only viewers (non-owner supervisors) see the tool's state but
+   * never the create/status buttons. */
+  readOnly?: boolean;
 }) {
   const survey = workspace.survey;
 
@@ -66,7 +70,11 @@ export function TrainingImpactSection({
       title="قياس أثر التدريب"
     >
       {survey ? (
-        <ImpactSummary courseId={courseId} survey={survey} />
+        <ImpactSummary courseId={courseId} survey={survey} readOnly={readOnly} />
+      ) : readOnly ? (
+        <p className="rounded-lg border border-dashed bg-muted/30 px-4 py-3 text-center text-[11px] font-bold text-muted-foreground">
+          لا توجد أداة قياس أثر — الإنشاء متاح لمنشئ التدريب ومديري المدرسة.
+        </p>
       ) : (
         <ImpactCreateForm courseId={courseId} />
       )}
@@ -77,9 +85,11 @@ export function TrainingImpactSection({
 
 function ImpactSummary({
   survey,
+  readOnly = false,
 }: {
   courseId: string;
   survey: NonNullable<TrainingWorkspace["survey"]>;
+  readOnly?: boolean;
 }) {
   const router = useRouter();
   const [pending, setPending] = React.useState(false);
@@ -130,7 +140,7 @@ function ImpactSummary({
           </p>
         </div>
         <div className="flex items-center gap-1.5">
-          {survey.status === "DRAFT" && (
+          {!readOnly && survey.status === "DRAFT" && (
             <button
               type="button"
               disabled={pending}
@@ -140,7 +150,7 @@ function ImpactSummary({
               نشر
             </button>
           )}
-          {survey.status === "PUBLISHED" && (
+          {!readOnly && survey.status === "PUBLISHED" && (
             <button
               type="button"
               disabled={pending}
@@ -150,7 +160,7 @@ function ImpactSummary({
               إغلاق
             </button>
           )}
-          {survey.status !== "PUBLISHED" && survey.status !== "DRAFT" && (
+          {!readOnly && survey.status !== "PUBLISHED" && survey.status !== "DRAFT" && (
             <button
               type="button"
               disabled={pending}
@@ -160,6 +170,11 @@ function ImpactSummary({
               <Trash2 className="size-3" aria-hidden="true" />
               أرشفة
             </button>
+          )}
+          {readOnly && (
+            <span className="text-[10px] font-bold text-muted-foreground">
+              عرض فقط
+            </span>
           )}
         </div>
       </div>

@@ -203,13 +203,27 @@ export default async function CourseManagePage({
                             {dateFormatter.format(course.updatedAt)}
                           </td>
                           <td>
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <Link
                                 href={`/academy/manage/${course.id}`}
                                 className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-bold text-brand-700 transition-colors hover:bg-brand-50"
                               >
                                 <MonitorPlay className="size-3.5" aria-hidden="true" />
                                 بناء المحتوى
+                              </Link>
+                              {/* The unified supervisor workspace — the
+                                  SCHOOL_MANAGER / DEVELOPMENT_OFFICE_MANAGER
+                                  path into full content management (lessons,
+                                  videos, attachments, exam, impact, publish)
+                                  of any course in their school. Ownership is
+                                  enforced server-side; managers pass by
+                                  role. */}
+                              <Link
+                                href={`/supervision/training/${course.id}`}
+                                className="inline-flex items-center gap-1 rounded-lg bg-brand-600 px-2.5 py-1.5 text-xs font-bold text-white transition-colors hover:bg-brand-700"
+                              >
+                                <MonitorPlay className="size-3.5" aria-hidden="true" />
+                                الصفحة الموحدة
                               </Link>
                               {course.status === "PUBLISHED" && (
                                 <Link

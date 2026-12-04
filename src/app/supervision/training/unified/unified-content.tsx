@@ -99,9 +99,13 @@ export interface VideoRow {
 export function TrainingVideosSection({
   courseId,
   workspace,
+  readOnly = false,
 }: {
   courseId: string;
   workspace: TrainingWorkspace;
+  /** Read-only viewers (non-owner supervisors) see the list but never
+   * the add/edit/reorder/delete controls. */
+  readOnly?: boolean;
 }) {
   const router = useRouter();
   const [adding, setAdding] = React.useState(false);
@@ -216,38 +220,42 @@ export function TrainingVideosSection({
                   >
                     {video.isPublished ? "جاهز" : "مسودة"}
                   </span>
-                  <SmallIconButton
-                    label="تحريك لأعلى"
-                    disabled={pending || index === 0}
-                    onClick={() =>
-                      act(() => moveSupervisorLessonAction(video.id, "up"))
-                    }
-                  >
-                    <ArrowUp className="size-3.5" aria-hidden="true" />
-                  </SmallIconButton>
-                  <SmallIconButton
-                    label="تحريك لأسفل"
-                    disabled={pending || index === videoRows.length - 1}
-                    onClick={() =>
-                      act(() => moveSupervisorLessonAction(video.id, "down"))
-                    }
-                  >
-                    <ArrowDown className="size-3.5" aria-hidden="true" />
-                  </SmallIconButton>
-                  <SmallIconButton label="تعديل" onClick={() => setEditingId(video.id)}>
-                    <Pencil className="size-3.5" aria-hidden="true" />
-                  </SmallIconButton>
-                  <SmallIconButton
-                    label="حذف الفيديو"
-                    destructive
-                    disabled={pending}
-                    onClick={async () => {
-                      if (!(await confirmDialog({ title: "حذف الفيديو؟", description: "سيتم حذف هذا الفيديو نهائيًا من الدرس.", tone: "danger" }))) return;
-                      await act(() => deleteSupervisorLessonAction(video.id));
-                    }}
-                  >
-                    <Trash2 className="size-3.5" aria-hidden="true" />
-                  </SmallIconButton>
+                  {!readOnly && (
+                    <>
+                      <SmallIconButton
+                        label="تحريك لأعلى"
+                        disabled={pending || index === 0}
+                        onClick={() =>
+                          act(() => moveSupervisorLessonAction(video.id, "up"))
+                        }
+                      >
+                        <ArrowUp className="size-3.5" aria-hidden="true" />
+                      </SmallIconButton>
+                      <SmallIconButton
+                        label="تحريك لأسفل"
+                        disabled={pending || index === videoRows.length - 1}
+                        onClick={() =>
+                          act(() => moveSupervisorLessonAction(video.id, "down"))
+                        }
+                      >
+                        <ArrowDown className="size-3.5" aria-hidden="true" />
+                      </SmallIconButton>
+                      <SmallIconButton label="تعديل" onClick={() => setEditingId(video.id)}>
+                        <Pencil className="size-3.5" aria-hidden="true" />
+                      </SmallIconButton>
+                      <SmallIconButton
+                        label="حذف الفيديو"
+                        destructive
+                        disabled={pending}
+                        onClick={async () => {
+                          if (!(await confirmDialog({ title: "حذف الفيديو؟", description: "سيتم حذف هذا الفيديو نهائيًا من الدرس.", tone: "danger" }))) return;
+                          await act(() => deleteSupervisorLessonAction(video.id));
+                        }}
+                      >
+                        <Trash2 className="size-3.5" aria-hidden="true" />
+                      </SmallIconButton>
+                    </>
+                  )}
                 </div>
               </div>
             </li>
@@ -255,7 +263,11 @@ export function TrainingVideosSection({
         )}
       </ul>
 
-      {adding ? (
+      {readOnly ? (
+        <p className="mt-3 rounded-lg border border-dashed bg-muted/30 px-4 py-3 text-center text-[11px] font-bold text-muted-foreground">
+          عرض فقط — إضافة الفيديوهات وتعديلها متاحة لمنشئ التدريب ومديري المدرسة.
+        </p>
+      ) : adding ? (
         <div className="mt-3">
           <VideoForm
             video={null}

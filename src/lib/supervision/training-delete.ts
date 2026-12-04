@@ -42,28 +42,45 @@
 /*      logged with a stable [training-delete] prefix for the ops trail.*/
 /* ------------------------------------------------------------------ */
 
-import type { SupervisorTrainingContext } from "@/lib/auth/dev-admin";
+import type { TrainingStaffContext } from "@/lib/auth/dev-admin";
 import { db } from "@/lib/db";
 import { releaseMediaIfUnreferenced } from "@/lib/media/references";
 import { isManagedMediaUrl, publicUrlFor } from "@/lib/media/r2";
-import type { SupervisorResult } from "@/lib/supervision/training";
+import { canManageCourse, type SupervisorResult } from "@/lib/supervision/training";
 
 function fail<T>(message: string, code?: string): SupervisorResult<T> {
   return { ok: false, message, code };
 }
 
-/** Fail-closed tenant guard — same fence as every other supervisor write. */
+/**
+ * Fail-closed TENANT + OWNERSHIP guard — the school fence (same as
+ * every other write) PLUS the manage-permission rule: the owner
+ * supervisor (Course.createdById === ctx.id) or the two school managers
+ * (SCHOOL_MANAGER / DEVELOPMENT_OFFICE_MANAGER) may delete; a course
+ * created by ANOTHER supervisor can never be deleted through any path.
+ */
 async function courseInScopeForDelete(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   courseId: string
-): Promise<{ id: string; schoolId: string | null; coverAttachmentId: string | null } | null> {
+): Promise<{
+  id: string;
+  createdById: string;
+  schoolId: string | null;
+  coverAttachmentId: string | null;
+} | null> {
   const course = await db.course.findUnique({
     where: { id: courseId },
-    select: { id: true, schoolId: true, coverAttachmentId: true },
+    select: {
+      id: true,
+      createdById: true,
+      schoolId: true,
+      coverAttachmentId: true,
+    },
   });
   if (!course || course.schoolId === null || course.schoolId !== ctx.schoolId) {
     return null;
   }
+  if (!canManageCourse(ctx, course)) return null;
   return course;
 }
 
@@ -89,19 +106,24 @@ export interface DeleteTrainingSummary {
 }
 
 /**
- * Permanently delete ONE training course of the supervisor's own school
- * with all of its dependent data. The confirmation word ("DELETE") is a
- * CLIENT-side safeguard; this service re-verifies the only things that
- * matter server-side: an authenticated supervisor session and course
- * ownership inside the session's school.
+ * Permanently delete ONE training course of the viewer's own school
+ * with all of its dependent data — the OWNER supervisor or the two
+ * school managers. The confirmation word ("DELETE") is a CLIENT-side
+ * safeguard; this service re-verifies the only things that matter
+ * server-side: an authenticated training-staff session, the school
+ * fence, and the OWNERSHIP rule (owner supervisor or school manager —
+ * resolved from Course.createdById in the DATABASE, never the client).
  */
 export async function deleteSupervisorTraining(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   courseId: string
 ): Promise<SupervisorResult<DeleteTrainingSummary>> {
   const course = await courseInScopeForDelete(ctx, courseId);
   if (!course) {
-    return fail("التدريب غير موجود أو خارج نطاق مدرستك — العملية مرفوضة", "FORBIDDEN");
+    return fail(
+      "التدريب غير موجود أو خارج نطاق مدرستك — أو لا تملك صلاحية حذف تدريب مشرف آخر",
+      "FORBIDDEN"
+    );
   }
 
   /* ---------------- Pre-reads (outside the transaction) ------------- */

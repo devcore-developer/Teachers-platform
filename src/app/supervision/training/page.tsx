@@ -1,30 +1,35 @@
-import { FolderPlus } from "lucide-react";
+import { FolderPlus, ShieldCheck } from "lucide-react";
 
 import { SupervisorTrainingManageListing } from "@/app/supervision/training/manage-listing";
-import { requireSupervisorContext } from "@/lib/supervision/training";
+import { requireTrainingStaffContext } from "@/lib/supervision/training";
 
 export const metadata = { title: "إدارة التدريب — تدريبات مدرستك" };
 
 /**
  * Supervisor training directory — the ONE management surface for the
- * supervisor's own trainings (any status, drafts included), with
- * URL-driven search/filters, Open/Manage · Edit · Delete per card.
+ * school's supervisor-created trainings, serving three roles through
+ * ONE page:
+ *   • EDUCATIONAL_SUPERVISOR sees every supervisor-created course of
+ *     their school — their OWN courses with full Edit/Delete, their
+ *     colleagues' courses VIEW-ONLY (ownership enforced server-side on
+ *     every mutation, not just here in the UI);
+ *   • SCHOOL_MANAGER (المدير العام) and DEVELOPMENT_OFFICE_MANAGER see
+ *     the same directory with management actions on EVERY row.
  *
  * The learner-facing catalog (الأكاديمية التدريبية /academy) NO LONGER
  * hosts this listing: /academy renders the PURE published-catalog view
- * there — identical to what teachers see — so the supervisor browses
- * the academy exactly as their teachers do, while management stays on
- * its own page. Creation happens through the ONE unified page
- * (/supervision/training/new); every row opens the SAME unified page
- * for editing — draft or published. The tenant fence (own school only)
- * is structural in the service layer.
+ * there — identical to what teachers see. Creation stays supervisor-
+ * only (/supervision/training/new); managers create courses through
+ * the existing /academy/manage admin surface. The tenant fence (own
+ * school only) is structural in the service layer.
  */
 export default async function SupervisorTrainingPage({
   searchParams,
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const ctx = await requireSupervisorContext();
+  const ctx = await requireTrainingStaffContext();
+  const isSupervisor = ctx.role === "EDUCATIONAL_SUPERVISOR";
 
   const params = await searchParams;
   const flat = Object.fromEntries(
@@ -39,11 +44,18 @@ export default async function SupervisorTrainingPage({
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-xl font-black text-foreground">إدارة التدريب</h1>
-          <p className="mt-1 text-xs text-muted-foreground">
-            تدريبات مدرستك — أنشئ تدريبًا كاملًا من صفحة واحدة (المعلومات
-            والفيديوهات والمرفقات والاختبار وقياس الأثر) ثم انشره لمعلميك.
+          <p className="mt-1 max-w-2xl text-xs leading-relaxed text-muted-foreground">
+            {isSupervisor
+              ? "تدريبات مشرفي مدرستك — تدريباتك بالتعديل والحذف الكامل، وتدريبات زملائك للاطلاع والاستئذان فقط (الحقوق مفروضة على الخادم)."
+              : "كل تدريبات المشرفين في مدرستك — صلاحية إدارة كاملة: التفاصيل والمحتوى والفيديوهات والمرفقات والاختبار والأرشفة، مع اسم منشئ كل تدريب للمساءلة."}
           </p>
         </div>
+        {!isSupervisor && (
+          <span className="inline-flex items-center gap-1.5 rounded-lg border border-brand-600/30 bg-brand-600/10 px-3 py-2 text-[11px] font-bold text-brand-700">
+            <ShieldCheck className="size-3.5" aria-hidden="true" />
+            صلاحية إدارة على مستوى المدرسة
+          </span>
+        )}
         <a
           href="/academy"
           className="inline-flex items-center gap-1.5 rounded-lg border bg-card px-3.5 py-2 text-xs font-bold text-brand-700 transition-colors hover:bg-brand-50"
@@ -52,16 +64,13 @@ export default async function SupervisorTrainingPage({
         </a>
       </header>
 
-      {/* The ONE unified listing (search/filters, Open · Edit · Delete,
-          drafts included) — the management surface this page owns. */}
+      {/* The ONE unified listing (creator-stamped, ownership-aware
+          Open · Edit · Delete) — the management surface this page owns. */}
       <SupervisorTrainingManageListing
         ctx={ctx}
         q={flat.q}
         category={flat.category}
       />
-
-      {/* The listing's header carries the primary «إنشاء تدريب جديد»
-          button — no duplicate CTA here. */}
 
       <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
         <FolderPlus className="size-3.5 shrink-0" aria-hidden="true" />

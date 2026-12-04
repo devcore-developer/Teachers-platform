@@ -1,6 +1,11 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 import { SESSION_COOKIE, verifySessionToken } from "@/lib/auth/token";
+import {
+  REGISTER_RESPONSE_HEADERS,
+  classifyRegisterPath,
+  clientClassFromUserAgent,
+} from "@/lib/auth/public-routes";
 
 /* ------------------------------------------------------------------ */
 /* Perimeter route fence (Next.js 16 proxy — the renamed middleware).   */
@@ -32,6 +37,22 @@ import { SESSION_COOKIE, verifySessionToken } from "@/lib/auth/token";
 /* The proxy is the perimeter; the RSC layer is the authorization       */
 /* boundary. A pending teacher holding a valid cookie therefore passes  */
 /* this fence and still renders nothing but the pending screen.         */
+/*                                                                      */
+/* REGISTRATION FIX (this incident) — merged into the same fence:       */
+/*   • /register now sits in PUBLIC_PREFIXES. The fence previously      */
+/*     omitted it, so an ANONYMOUS visitor opening /register/{token}    */
+/*     (new phone, cleared browser, in-app webview with no cookies)     */
+/*     failed the public-surface check and was redirected to            */
+/*     /login?next=/register/{token}. Signed-in devices passed because  */
+/*     rule 1 never bounces /register — which is exactly why the bug    */
+/*     looked device-dependent: the difference between devices was the  */
+/*     session state, not the link.                                     */
+/*   • Registration requests additionally get OBSERVE + STAMP           */
+/*     treatment: one [register-access] log line (token fingerprint and */
+/*     LENGTH only — never the raw token; session as a VERIFIED-claims  */
+/*     boolean; coarse client class), and no-store/noindex headers so   */
+/*     no cache layer can serve one visitor's token page to another.    */
+/*     The fence still NEVER redirects a /register path.                */
 /*                                                                      */
 /* COMPATIBILITY: Next.js 16 loads the file convention proxy.ts with    */
 /* the default export below. If this codebase is run on a Next.js      */
@@ -71,9 +92,17 @@ const GATE_PREFIXES = [
  * fence and the page resolves its three states server-side), the
  * verify result screens, forbidden and the public certificate verify
  * page.
+ *
+ * THE FIX (this incident): /register belongs in this list. The fence
+ * previously omitted it, so rule 2 redirected every ANONYMOUS visitor
+ * to /login?next=/register/{token} — while signed-in devices sailed
+ * through (rule 1 skips /register). The startsWith match makes the
+ * whole nested surface (/register and /register/{token}) public with
+ * it; no other path widens, and protected routes keep their redirects.
  */
 const PUBLIC_PREFIXES = [
   ...GATE_PREFIXES,
+  "/register",
   "/pending-activation",
   "/verify",
   "/forbidden",
@@ -91,12 +120,33 @@ export default async function proxy(request: NextRequest) {
     request.cookies.get(SESSION_COOKIE)?.value
   );
 
+  // Registration diagnostics — OBSERVE only, and ONLY on the
+  // registration surface (no log noise on dashboard/API traffic).
+  // Session is reported as VERIFIED-claims presence (a stale/invalid
+  // cookie reports false even though a cookie exists).
+  const isRegisterRequest =
+    pathname === "/register" || pathname.startsWith("/register/");
+  if (isRegisterRequest) {
+    const classified = classifyRegisterPath(pathname);
+    console.info(
+      `[register-access] proxy path=${pathname} kind=${classified.kind} ` +
+        `tokenPresent=${classified.token !== null} ` +
+        `tokenLength=${classified.token?.length ?? 0} ` +
+        `hasSession=${claims !== null} client=${clientClassFromUserAgent(
+          request.headers.get("user-agent")
+        )} decision=pass-through`
+    );
+  }
+
   // 1. Signed-in visitors never linger on the auth gates.
   if (claims && matches(pathname, GATE_PREFIXES)) {
     return NextResponse.redirect(new URL("/", request.url));
   }
 
   // 2. Anonymous requests reach ONLY the public gate surfaces.
+  //    /register is now part of that surface — an anonymous visitor
+  //    opening a registration link reaches the register page instead
+  //    of the /login redirect that caused the incident.
   if (!claims && !matches(pathname, PUBLIC_PREFIXES)) {
     const login = new URL("/login", request.url);
     const next = `${pathname}${search}`;
@@ -106,7 +156,15 @@ export default async function proxy(request: NextRequest) {
     return NextResponse.redirect(login);
   }
 
-  return NextResponse.next();
+  const response = NextResponse.next();
+  // Token-specific registration pages must never be cached or indexed:
+  // stamp no-store + noindex on the register pass-through only.
+  if (isRegisterRequest) {
+    for (const [key, value] of Object.entries(REGISTER_RESPONSE_HEADERS)) {
+      response.headers.set(key, value);
+    }
+  }
+  return response;
 }
 
 /** Older Next.js loader: middleware.ts with a named `middleware` export. */

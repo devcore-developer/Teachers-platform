@@ -21,8 +21,10 @@ import { z } from "zod";
 
 import {
   requireSupervisorContext,
+  requireTrainingStaffContext,
   type AdminContext,
   type SupervisorTrainingContext,
+  type TrainingStaffContext,
 } from "@/lib/auth/dev-admin";
 import { db } from "@/lib/db";
 import { supervisorScopedTeacherRecords } from "@/lib/growth/service";
@@ -50,23 +52,29 @@ import {
 /* ------------------------------------------------------------------ */
 
 export { requireSupervisorContext };
+export { requireTrainingStaffContext };
 export type { SupervisorTrainingContext };
+export type { TrainingStaffContext };
 
 /**
  * Runtime-safe bridge into the legacy manage services.
  *
  * WHY THIS IS SAFE (deliberate, reviewed):
  *   • `managerGuard` inside those services now admits
- *     EDUCATIONAL_SUPERVISOR (access-layer widening).
+ *     EDUCATIONAL_SUPERVISOR + the two school managers (access-layer
+ *     widening); SCHOOL_MANAGER / DEVELOPMENT_OFFICE_MANAGER contexts
+ *     are AdminContext members natively.
  *   • Every WRITE path re-checks tenancy via
  *     `trainingScopeError` / `assessmentScopeError`, which only accept
- *     a supervisor when record.schoolId === ctx.schoolId.
+ *     school-scoped roles when record.schoolId === ctx.schoolId.
+ *   • Supervisors are additionally fenced by the OWNERSHIP rule below
+ *     (courseToManage): a supervisor mutates ONLY courses they created.
  *   • CREATE paths receive scope:"school" + schoolId hard-bound to
  *     ctx.schoolId HERE — the client can never choose the tenant.
- *   • Platform-wide records (schoolId null) are rejected for this
- *     role in every fence above.
+ *   • Platform-wide records (schoolId null) are rejected for school
+ *     roles in every fence above.
  */
-function asManageContext(ctx: SupervisorTrainingContext): AdminContext {
+function asManageContext(ctx: TrainingStaffContext | TrainingStaffContext): AdminContext {
   return ctx as unknown as AdminContext;
 }
 
@@ -98,7 +106,7 @@ function zodFail<T>(error: { issues: unknown[] }): SupervisorResult<T> {
 
 /** The supervisor's authorized teachers — explicit ∪ branch coverage. */
 export async function listSupervisorTeachers(
-  ctx: SupervisorTrainingContext
+  ctx: TrainingStaffContext
 ): Promise<
   Array<{
     id: string;
@@ -121,10 +129,13 @@ export async function listSupervisorTeachers(
 
 /** Fail-closed: does this course belong to the supervisor's school? */
 async function courseInScope(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   courseId: string
 ): Promise<{
   id: string;
+  /** The course's ACTUAL creator (Course.createdById) — the ownership
+   * anchor for the manage-permission decision; never client-supplied. */
+  createdById: string;
   schoolId: string | null;
   status: string;
   publishedAt: Date | null;
@@ -137,6 +148,7 @@ async function courseInScope(
     where: { id: courseId },
     select: {
       id: true,
+      createdById: true,
       schoolId: true,
       status: true,
       publishedAt: true,
@@ -147,6 +159,57 @@ async function courseInScope(
   if (!course || course.schoolId === null || course.schoolId !== ctx.schoolId) {
     return null;
   }
+  return course;
+}
+
+/* ------------------------------------------------------------------ */
+/* OWNERSHIP & MANAGE PERMISSION — the single decision point            */
+/*                                                                      */
+/* Course ownership = Course.createdById (the real creator relation),   */
+/* resolved from the DATABASE — never from the session claim, never     */
+/* from a client-supplied id. The rule:                                 */
+/*   • EDUCATIONAL_SUPERVISOR      -> own courses only (createdById);   */
+/*   • SCHOOL_MANAGER (المدير العام) + DEVELOPMENT_OFFICE_MANAGER     */
+/*                                   -> every course of their school;  */
+/*   • any school role             -> same-school records only;        */
+/*   • platform-wide (schoolId null) -> no school role, ever.           */
+/* Every MUTATION in this service must pass through courseToManage;     */
+/* reads stay courseInScope (school-wide VIEW is allowed for all three  */
+/* roles — view-only is read-only because mutations re-check here).     */
+/* ------------------------------------------------------------------ */
+
+/** The manage-permission predicate (pure, exported for tests/UI). */
+export function canManageCourse(
+  ctx: TrainingStaffContext,
+  course: { createdById: string; schoolId: string | null }
+): boolean {
+  if (course.schoolId !== ctx.schoolId) return false;
+  if (
+    ctx.role === "SCHOOL_MANAGER" ||
+    ctx.role === "DEVELOPMENT_OFFICE_MANAGER"
+  ) {
+    return true;
+  }
+  return ctx.role === "EDUCATIONAL_SUPERVISOR" && course.createdById === ctx.id;
+}
+
+/**
+ * Course row for MUTATIONS — school scope + ownership in one gate.
+ * Returns null when the course does not exist, belongs to another
+ * school, or is not owned by the calling supervisor (managers of the
+ * same school always pass). Fail-closed.
+ */
+async function courseToManage(
+  ctx: TrainingStaffContext,
+  courseId: string
+): Promise<
+  | (NonNullable<Awaited<ReturnType<typeof courseInScope>>> & {
+      createdById: string;
+    })
+  | null
+> {
+  const course = await courseInScope(ctx, courseId);
+  if (!course || !canManageCourse(ctx, course)) return null;
   return course;
 }
 
@@ -163,23 +226,23 @@ export interface SupervisorCourseFilters {
 }
 
 export async function listSupervisorCourses(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   filters: SupervisorCourseFilters
 ) {
   return listCoursesForManage(asManageContext(ctx), filters);
 }
 
-export async function getSupervisorCourse(ctx: SupervisorTrainingContext, courseId: string) {
+export async function getSupervisorCourse(ctx: TrainingStaffContext, courseId: string) {
   return getCourseForManage(asManageContext(ctx), courseId);
 }
 
-export async function listSupervisorProgramOptions(ctx: SupervisorTrainingContext) {
+export async function listSupervisorProgramOptions(ctx: TrainingStaffContext) {
   return listProgramOptionsForManage(asManageContext(ctx));
 }
 
 /** Category keys proven valid in this tenant (distinct from DB rows). */
 export async function listSupervisorCategoryOptions(
-  ctx: SupervisorTrainingContext
+  ctx: TrainingStaffContext
 ): Promise<string[]> {
   const rows = await db.course.findMany({
     where: { schoolId: ctx.schoolId },
@@ -202,9 +265,18 @@ const supervisorCourseSchema = z.object({
 });
 
 export async function createSupervisorCourse(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   raw: unknown
 ): Promise<SupervisorResult<{ id: string }>> {
+  /* Creation stays SUPERVISOR-only: the two school managers create and
+   * manage courses through the existing /academy/manage admin surface.
+   * Managers may still EDIT any supervisor course of their school. */
+  if (ctx.role !== "EDUCATIONAL_SUPERVISOR") {
+    return fail(
+      "إنشاء التدريبات من مساحة المشرفين متاح للمشرف التربوي فقط — استخدم «إدارة الدورات»",
+      "FORBIDDEN"
+    );
+  }
   const parsed = supervisorCourseSchema.safeParse(raw);
   if (!parsed.success) return zodFail(parsed.error);
   const input = parsed.data;
@@ -220,7 +292,7 @@ export async function createSupervisorCourse(
 }
 
 export async function updateSupervisorCourse(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   raw: unknown
 ): Promise<SupervisorResult<{ id: string }>> {
   const parsed = supervisorCourseSchema
@@ -229,8 +301,15 @@ export async function updateSupervisorCourse(
   if (!parsed.success) return zodFail(parsed.error);
   const { courseId, ...input } = parsed.data;
 
-  const course = await courseInScope(ctx, courseId);
-  if (!course) return fail("الدورة غير موجودة أو خارج نطاق مدرستك", "FORBIDDEN");
+  /* Ownership gate: supervisors manage ONLY the courses they created;
+   * the two school managers manage every course of their school. */
+  const course = await courseToManage(ctx, courseId);
+  if (!course) {
+    return fail(
+      "الدورة غير موجودة أو خارج نطاق مدرستك — أو لا تملك صلاحية تعديلها",
+      "FORBIDDEN"
+    );
+  }
 
   const result = await updateCourse({ ...input, courseId }, asManageContext(ctx));
   return result.ok
@@ -244,14 +323,21 @@ const courseStatusSchema = z.object({
 });
 
 export async function setSupervisorCourseStatus(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   raw: unknown
 ): Promise<SupervisorResult<{ id: string; status: string; publishedAt: Date | null }>> {
   const parsed = courseStatusSchema.safeParse(raw);
   if (!parsed.success) return zodFail(parsed.error);
 
-  const course = await courseInScope(ctx, parsed.data.courseId);
-  if (!course) return fail("الدورة غير موجودة أو خارج نطاق مدرستك", "FORBIDDEN");
+  /* Ownership gate — status changes (publish/unpublish/archive) are
+   * owner-supervisor or school-manager operations only. */
+  const course = await courseToManage(ctx, parsed.data.courseId);
+  if (!course) {
+    return fail(
+      "الدورة غير موجودة أو خارج نطاق مدرستك — أو لا تملك صلاحية تعديلها",
+      "FORBIDDEN"
+    );
+  }
 
   const result = await setCourseStatus(parsed.data, asManageContext(ctx));
   return result.ok ? result : { ok: false, message: result.message, code: result.code };
@@ -269,15 +355,21 @@ const sectionSchema = z.object({
 });
 
 export async function saveSupervisorSection(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   raw: unknown
 ): Promise<SupervisorResult<{ id: string }>> {
   const parsed = sectionSchema.safeParse(raw);
   if (!parsed.success) return zodFail(parsed.error);
   const { courseId, sectionId, titleAr, description } = parsed.data;
 
-  const course = await courseInScope(ctx, courseId);
-  if (!course) return fail("الدورة غير موجودة أو خارج نطاق مدرستك", "FORBIDDEN");
+  /* Ownership gate — section CRUD mutates course content. */
+  const course = await courseToManage(ctx, courseId);
+  if (!course) {
+    return fail(
+      "الدورة غير موجودة أو خارج نطاق مدرستك — أو لا تملك صلاحية تعديلها",
+      "FORBIDDEN"
+    );
+  }
 
   if (sectionId) {
     const section = await db.courseSection.findUnique({
@@ -309,7 +401,7 @@ export async function saveSupervisorSection(
 }
 
 export async function deleteSupervisorSection(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   sectionId: string
 ): Promise<SupervisorResult<{ id: string }>> {
   const section = await db.courseSection.findUnique({
@@ -317,15 +409,22 @@ export async function deleteSupervisorSection(
     select: { id: true, courseId: true },
   });
   if (!section) return fail("القسم غير موجود", "NOT_FOUND");
-  const course = await courseInScope(ctx, section.courseId);
-  if (!course) return fail("خارج نطاق مدرستك — العملية مرفوضة", "FORBIDDEN");
+  /* Ownership gate — sections/lessons belong to the course's owner
+   * (or the school's managers). */
+  const course = await courseToManage(ctx, section.courseId);
+  if (!course) {
+    return fail(
+      "خارج نطاق مدرستك أو لا تملك صلاحية تعديل هذا التدريب — العملية مرفوضة",
+      "FORBIDDEN"
+    );
+  }
 
   await db.courseSection.delete({ where: { id: sectionId } });
   return { ok: true, data: { id: sectionId } };
 }
 
 export async function moveSupervisorSection(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   sectionId: string,
   direction: "up" | "down"
 ): Promise<SupervisorResult<{ id: string }>> {
@@ -334,8 +433,14 @@ export async function moveSupervisorSection(
     select: { id: true, courseId: true, orderIndex: true },
   });
   if (!section) return fail("القسم غير موجود", "NOT_FOUND");
-  const course = await courseInScope(ctx, section.courseId);
-  if (!course) return fail("خارج نطاق مدرستك — العملية مرفوضة", "FORBIDDEN");
+  /* Ownership gate — reordering mutates course content. */
+  const course = await courseToManage(ctx, section.courseId);
+  if (!course) {
+    return fail(
+      "خارج نطاق مدرستك أو لا تملك صلاحية تعديل هذا التدريب — العملية مرفوضة",
+      "FORBIDDEN"
+    );
+  }
 
   const siblings = await db.courseSection.findMany({
     where: { courseId: section.courseId },
@@ -413,7 +518,7 @@ const lessonSchema = z
   });
 
 export async function saveSupervisorLesson(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   raw: unknown
 ): Promise<SupervisorResult<{ id: string }>> {
   const parsed = lessonSchema.safeParse(raw);
@@ -426,8 +531,15 @@ export async function saveSupervisorLesson(
     select: { id: true, courseId: true },
   });
   if (!section) return fail("القسم غير موجود", "NOT_FOUND");
-  const course = await courseInScope(ctx, section.courseId);
-  if (!course) return fail("خارج نطاق مدرستك — العملية مرفوضة", "FORBIDDEN");
+  /* Ownership gate — sections/lessons belong to the course's owner
+   * (or the school's managers). */
+  const course = await courseToManage(ctx, section.courseId);
+  if (!course) {
+    return fail(
+      "خارج نطاق مدرستك أو لا تملك صلاحية تعديل هذا التدريب — العملية مرفوضة",
+      "FORBIDDEN"
+    );
+  }
 
   if (lessonId) {
     const lesson = await db.courseLesson.findUnique({
@@ -472,7 +584,7 @@ export async function saveSupervisorLesson(
 }
 
 export async function deleteSupervisorLesson(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   lessonId: string
 ): Promise<SupervisorResult<{ id: string }>> {
   const lesson = await db.courseLesson.findUnique({
@@ -485,15 +597,22 @@ export async function deleteSupervisorLesson(
     select: { courseId: true },
   });
   if (!section) return fail("القسم غير موجود", "NOT_FOUND");
-  const course = await courseInScope(ctx, section.courseId);
-  if (!course) return fail("خارج نطاق مدرستك — العملية مرفوضة", "FORBIDDEN");
+  /* Ownership gate — lesson edits/deletes/publish toggles are
+   * owner-supervisor or school-manager operations. */
+  const course = await courseToManage(ctx, section.courseId);
+  if (!course) {
+    return fail(
+      "خارج نطاق مدرستك أو لا تملك صلاحية تعديل هذا التدريب — العملية مرفوضة",
+      "FORBIDDEN"
+    );
+  }
 
   await db.courseLesson.delete({ where: { id: lessonId } });
   return { ok: true, data: { id: lessonId } };
 }
 
 export async function moveSupervisorLesson(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   lessonId: string,
   direction: "up" | "down"
 ): Promise<SupervisorResult<{ id: string }>> {
@@ -507,8 +626,14 @@ export async function moveSupervisorLesson(
     select: { courseId: true },
   });
   if (!section) return fail("القسم غير موجود", "NOT_FOUND");
-  const course = await courseInScope(ctx, section.courseId);
-  if (!course) return fail("خارج نطاق مدرستك — العملية مرفوضة", "FORBIDDEN");
+  /* Ownership gate — reordering mutates course content. */
+  const course = await courseToManage(ctx, section.courseId);
+  if (!course) {
+    return fail(
+      "خارج نطاق مدرستك أو لا تملك صلاحية تعديل هذا التدريب — العملية مرفوضة",
+      "FORBIDDEN"
+    );
+  }
 
   const siblings = await db.courseLesson.findMany({
     where: { sectionId: lesson.sectionId },
@@ -535,7 +660,7 @@ export async function moveSupervisorLesson(
 }
 
 export async function setSupervisorLessonPublished(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   lessonId: string,
   isPublished: boolean
 ): Promise<SupervisorResult<{ id: string }>> {
@@ -549,8 +674,15 @@ export async function setSupervisorLessonPublished(
     select: { courseId: true },
   });
   if (!section) return fail("القسم غير موجود", "NOT_FOUND");
-  const course = await courseInScope(ctx, section.courseId);
-  if (!course) return fail("خارج نطاق مدرستك — العملية مرفوضة", "FORBIDDEN");
+  /* Ownership gate — lesson edits/deletes/publish toggles are
+   * owner-supervisor or school-manager operations. */
+  const course = await courseToManage(ctx, section.courseId);
+  if (!course) {
+    return fail(
+      "خارج نطاق مدرستك أو لا تملك صلاحية تعديل هذا التدريب — العملية مرفوضة",
+      "FORBIDDEN"
+    );
+  }
 
   const updated = await db.courseLesson.update({
     where: { id: lessonId },
@@ -572,7 +704,7 @@ export interface SupervisorEnrollmentRow {
 }
 
 export async function listSupervisorEnrollments(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   courseId: string
 ): Promise<SupervisorEnrollmentRow[]> {
   const course = await courseInScope(ctx, courseId);
@@ -606,12 +738,19 @@ export async function listSupervisorEnrollments(
 }
 
 export async function enrollSupervisorTeachers(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   courseId: string,
   teacherIds: string[]
 ): Promise<SupervisorResult<{ enrolled: number }>> {
-  const course = await courseInScope(ctx, courseId);
-  if (!course) return fail("الدورة غير موجودة أو خارج نطاق مدرستك", "FORBIDDEN");
+  /* Ownership gate — enrolling teachers into a course is a
+   * owner-supervisor or school-manager operation. */
+  const course = await courseToManage(ctx, courseId);
+  if (!course) {
+    return fail(
+      "الدورة غير موجودة أو خارج نطاق مدرستك — أو لا تملك صلاحية إسناد معلمين لها",
+      "FORBIDDEN"
+    );
+  }
   if (course.status !== "PUBLISHED") {
     return fail("انشر الدورة أولًا قبل إسنادها للمعلمين", "VALIDATION_ERROR");
   }
@@ -649,7 +788,7 @@ export async function enrollSupervisorTeachers(
 /* ------------------------------------------------------------------ */
 
 export async function listSupervisorAssessments(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   filters: { q?: string; status?: string; page?: number }
 ) {
   return listAssessmentsForManage(asManageContext(ctx), filters);
@@ -675,31 +814,111 @@ export type SupervisorFailure = {
 };
 
 async function assertAssessmentCourseScope(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   courseId: string | undefined
 ): Promise<SupervisorFailure | null> {
   if (!courseId) return null;
   const course = await db.course.findUnique({
     where: { id: courseId },
-    select: { schoolId: true, status: true },
+    select: { createdById: true, schoolId: true, status: true },
   });
-  const allowed =
-    course &&
-    (course.schoolId === ctx.schoolId ||
-      (course.schoolId === null && course.status === "PUBLISHED"));
-  if (!allowed) {
-    const failure: SupervisorFailure = {
+  if (!course) {
+    return {
       ok: false,
       message: "الدورة المحددة غير موجودة أو خارج نطاق مدرستك",
       code: "FORBIDDEN",
     };
-    return failure;
+  }
+  /* Platform-wide PUBLISHED courses stay attachable (existing rule —
+   * the assessment row is school-scoped and the course is untouched).
+   * A SCHOOL-scoped course, however, is a content mutation of that
+   * course: only its owner supervisor / the school's managers may bind
+   * an assessment to it. */
+  if (course.schoolId === null) {
+    if (course.status !== "PUBLISHED") {
+      return {
+        ok: false,
+        message: "الدورة المحددة غير موجودة أو خارج نطاق مدرستك",
+        code: "FORBIDDEN",
+      };
+    }
+    return null;
+  }
+  if (!canManageCourse(ctx, course)) {
+    return {
+      ok: false,
+      message:
+        "لا تملك صلاحية إضافة اختبارات لتدريب مشرف آخر — العملية مرفوضة",
+      code: "FORBIDDEN",
+    };
+  }
+  return null;
+}
+
+/**
+ * OWNERSHIP gate for every assessmentId-targeted mutation (status,
+ * questions, passing percent). Resolves the assessment from the DB and
+ * verifies:
+ *   1. school fence — assessment.schoolId === ctx.schoolId;
+ *   2. manage permission — the two school managers pass by role; a
+ *      supervisor passes ONLY when they own the bound course (managed
+ *      through canManageCourse) or, for unbound assessments, when they
+ *      created the assessment themselves.
+ * Fail-closed: any other combination is rejected.
+ */
+async function assertAssessmentManage(
+  ctx: TrainingStaffContext,
+  assessmentId: string
+): Promise<SupervisorFailure | null> {
+  const assessment = await db.assessment.findUnique({
+    where: { id: assessmentId },
+    select: {
+      id: true,
+      schoolId: true,
+      createdById: true,
+      courseId: true,
+      course: { select: { createdById: true, schoolId: true } },
+    },
+  });
+  if (
+    !assessment ||
+    assessment.schoolId === null ||
+    assessment.schoolId !== ctx.schoolId
+  ) {
+    return {
+      ok: false,
+      message: "الاختبار غير موجود أو خارج نطاق مدرستك — العملية مرفوضة",
+      code: "FORBIDDEN",
+    };
+  }
+
+  if (
+    ctx.role === "SCHOOL_MANAGER" ||
+    ctx.role === "DEVELOPMENT_OFFICE_MANAGER"
+  ) {
+    return null;
+  }
+
+  const ownsBoundCourse =
+    assessment.course &&
+    assessment.course.schoolId !== null &&
+    assessment.course.schoolId === ctx.schoolId &&
+    canManageCourse(ctx, assessment.course);
+  const ownsStandalone =
+    !assessment.courseId && assessment.createdById === ctx.id;
+  if (!ownsBoundCourse && !ownsStandalone) {
+    return {
+      ok: false,
+      message:
+        "لا تملك صلاحية تعديل اختبار تدريب مشرف آخر — العملية مرفوضة",
+      code: "FORBIDDEN",
+    };
   }
   return null;
 }
 
 export async function createSupervisorAssessment(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   raw: unknown
 ): Promise<SupervisorResult<{ id: string }>> {
   const parsed = supervisorAssessmentSchema.safeParse(raw);
@@ -719,7 +938,7 @@ export async function createSupervisorAssessment(
 }
 
 export async function updateSupervisorAssessment(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   raw: unknown
 ): Promise<SupervisorResult<{ id: string }>> {
   const parsed = supervisorAssessmentSchema
@@ -730,6 +949,10 @@ export async function updateSupervisorAssessment(
 
   const scopeError = await assertAssessmentCourseScope(ctx, input.courseId);
   if (scopeError) return scopeError;
+  /* Ownership gate — the edit targets assessmentId, so the REAL check
+   * is on the assessment row itself (not the client-sent courseId). */
+  const manageError = await assertAssessmentManage(ctx, assessmentId);
+  if (manageError) return manageError;
 
   const result = await updateAssessment({ ...input, assessmentId }, asManageContext(ctx));
   return result.ok
@@ -743,19 +966,29 @@ const assessmentStatusSchema = z.object({
 });
 
 export async function setSupervisorAssessmentStatus(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   raw: unknown
 ): Promise<SupervisorResult<{ id: string }>> {
   const parsed = assessmentStatusSchema.safeParse(raw);
   if (!parsed.success) return zodFail(parsed.error);
+  /* Ownership gate — status flips are owner-supervisor/manager only. */
+  const manageError = await assertAssessmentManage(ctx, parsed.data.assessmentId);
+  if (manageError) return manageError;
   const result = await setAssessmentStatus(parsed.data, asManageContext(ctx));
   return result.ok ? result : { ok: false, message: result.message, code: result.code };
 }
 
 export async function addSupervisorQuestion(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   raw: unknown
 ): Promise<SupervisorResult<{ id: string }>> {
+  /* Ownership gate — the create schema requires assessmentId; when it
+   * is absent the assessment service rejects the payload anyway. */
+  const assessmentId = payloadString(raw, "assessmentId");
+  if (assessmentId) {
+    const manageError = await assertAssessmentManage(ctx, assessmentId);
+    if (manageError) return manageError;
+  }
   const result = await addQuestion(raw, asManageContext(ctx));
   return result.ok
     ? result
@@ -763,9 +996,15 @@ export async function addSupervisorQuestion(
 }
 
 export async function editSupervisorQuestion(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   raw: unknown
 ): Promise<SupervisorResult<{ id: string }>> {
+  /* Ownership gate — updateQuestionSchema carries assessmentId. */
+  const assessmentId = payloadString(raw, "assessmentId");
+  if (assessmentId) {
+    const manageError = await assertAssessmentManage(ctx, assessmentId);
+    if (manageError) return manageError;
+  }
   const result = await updateQuestion(raw, asManageContext(ctx));
   return result.ok
     ? result
@@ -773,19 +1012,62 @@ export async function editSupervisorQuestion(
 }
 
 export async function deleteSupervisorQuestion(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   raw: unknown
 ): Promise<SupervisorResult<{ id: string }>> {
+  /* Ownership gate — deleteQuestionSchema carries ONLY questionId, so
+   * the assessment is resolved from the question row itself. */
+  const questionId = payloadString(raw, "questionId");
+  if (questionId) {
+    const manageError = await assertQuestionManage(ctx, questionId);
+    if (manageError) return manageError;
+  }
   const result = await deleteQuestion(raw, asManageContext(ctx));
   return result.ok ? result : { ok: false, message: result.message, code: result.code };
 }
 
 export async function moveSupervisorQuestion(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   raw: unknown
 ): Promise<SupervisorResult<{ id: string }>> {
+  /* Ownership gate — moveQuestionSchema carries assessmentId. */
+  const assessmentId = payloadString(raw, "assessmentId");
+  if (assessmentId) {
+    const manageError = await assertAssessmentManage(ctx, assessmentId);
+    if (manageError) return manageError;
+  }
   const result = await moveQuestion(raw, asManageContext(ctx));
   return result.ok ? result : { ok: false, message: result.message, code: result.code };
+}
+
+/**
+ * OWNERSHIP gate for question-targeted mutations that carry only a
+ * questionId (delete): resolve the question -> assessment, then the
+ * same assertAssessmentManage rule applies.
+ */
+async function assertQuestionManage(
+  ctx: TrainingStaffContext,
+  questionId: string
+): Promise<SupervisorFailure | null> {
+  const question = await db.assessmentQuestion.findUnique({
+    where: { id: questionId },
+    select: { id: true, assessmentId: true },
+  });
+  if (!question) {
+    return {
+      ok: false,
+      message: "السؤال غير موجود — العملية مرفوضة",
+      code: "FORBIDDEN",
+    };
+  }
+  return assertAssessmentManage(ctx, question.assessmentId);
+}
+
+/** Pull a string field out of an unknown action payload (defensive). */
+function payloadString(raw: unknown, field: string): string {
+  if (typeof raw !== "object" || raw === null || !(field in raw)) return "";
+  const value = (raw as Record<string, unknown>)[field];
+  return typeof value === "string" ? value : "";
 }
 
 /* ------------------------------------------------------------------ */
@@ -829,7 +1111,7 @@ export interface SupervisorDashboardData {
 }
 
 export async function getSupervisorDashboard(
-  ctx: SupervisorTrainingContext
+  ctx: TrainingStaffContext
 ): Promise<SupervisorDashboardData> {
   const teachers = await listSupervisorTeachers(ctx);
   const teacherIds = teachers.map((row) => row.id);
@@ -1008,7 +1290,7 @@ const impactSurveySchema = z.object({
 });
 
 export async function createSupervisorImpactSurvey(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   raw: unknown
 ): Promise<SupervisorResult<{ id: string }>> {
   const parsed = impactSurveySchema.safeParse(raw);
@@ -1017,12 +1299,16 @@ export async function createSupervisorImpactSurvey(
 
   const course = await db.course.findUnique({
     where: { id: input.courseId },
-    select: { schoolId: true, status: true },
+    select: { createdById: true, schoolId: true, status: true },
   });
+  /* Platform-wide PUBLISHED courses stay attachable (existing rule).
+   * A school course's impact tool is course SETTINGS: only its owner
+   * supervisor / the school's managers may bind a survey to it. */
   const allowed =
     course &&
-    (course.schoolId === ctx.schoolId ||
-      (course.schoolId === null && course.status === "PUBLISHED"));
+    (course.schoolId === null
+      ? course.status === "PUBLISHED"
+      : canManageCourse(ctx, course));
   if (!allowed) {
     return fail("الدورة المحددة غير موجودة أو خارج نطاق مدرستك", "FORBIDDEN");
   }
@@ -1082,7 +1368,7 @@ const surveyStatusSchema = z.object({
 });
 
 export async function setSupervisorImpactSurveyStatus(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   raw: unknown
 ): Promise<SupervisorResult<{ id: string; status: string }>> {
   const parsed = surveyStatusSchema.safeParse(raw);
@@ -1094,11 +1380,24 @@ export async function setSupervisorImpactSurveyStatus(
       id: true,
       schoolId: true,
       status: true,
+      ownerUserId: true,
       _count: { select: { questions: true } },
     },
   });
+  /* Ownership gate — school fence + owner supervisor or school manager.
+   * Survey.ownerUserId is the tool's real creator (DB-resolved). */
   if (!survey || survey.schoolId !== ctx.schoolId) {
     return fail("أداة القياس غير موجودة أو خارج نطاق مدرستك", "FORBIDDEN");
+  }
+  const canManageSurvey =
+    ctx.role === "SCHOOL_MANAGER" ||
+    ctx.role === "DEVELOPMENT_OFFICE_MANAGER" ||
+    survey.ownerUserId === ctx.id;
+  if (!canManageSurvey) {
+    return fail(
+      "لا تملك صلاحية تعديل أداة قياس أثر مشرف آخر — العملية مرفوضة",
+      "FORBIDDEN"
+    );
   }
 
   if (parsed.data.action === "PUBLISH") {
@@ -1158,7 +1457,7 @@ export interface SupervisorImpactSurveyRow {
 }
 
 export async function listSupervisorImpactSurveys(
-  ctx: SupervisorTrainingContext
+  ctx: TrainingStaffContext
 ): Promise<SupervisorImpactSurveyRow[]> {
   const surveys = await db.survey.findMany({
     where: {
@@ -1194,7 +1493,7 @@ export async function listSupervisorImpactSurveys(
 
 /** Courses available for impact tools: own school + platform PUBLISHED. */
 export async function listSupervisorImpactCourseOptions(
-  ctx: SupervisorTrainingContext
+  ctx: TrainingStaffContext
 ): Promise<Array<{ id: string; titleAr: string }>> {
   const rows = await db.course.findMany({
     where: {
@@ -1222,7 +1521,7 @@ const coursePolicySchema = z.object({
 
 /** Read the mandatory-learning policy of one in-scope course. */
 export async function getSupervisorCoursePolicy(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   courseId: string
 ): Promise<SupervisorResult<{
   requireSequentialLessons: boolean;
@@ -1248,7 +1547,7 @@ export async function getSupervisorCoursePolicy(
 
 /** Save the mandatory-learning policy (tenant-fenced). */
 export async function saveSupervisorCoursePolicy(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   raw: unknown
 ): Promise<SupervisorResult<{ id: string }>> {
   const parsed = coursePolicySchema.safeParse(raw);
@@ -1256,8 +1555,15 @@ export async function saveSupervisorCoursePolicy(
   const { courseId, requireSequentialLessons, lessonCompletionThreshold } =
     parsed.data;
 
-  const course = await courseInScope(ctx, courseId);
-  if (!course) return fail("الدورة غير موجودة أو خارج نطاق مدرستك", "FORBIDDEN");
+  /* Ownership gate — the mandatory-learning policy is a course SETTING:
+   * owner-supervisor or school-manager only. */
+  const course = await courseToManage(ctx, courseId);
+  if (!course) {
+    return fail(
+      "الدورة غير موجودة أو خارج نطاق مدرستك — أو لا تملك صلاحية تعديل إعداداتها",
+      "FORBIDDEN"
+    );
+  }
 
   const updated = await db.course.update({
     where: { id: courseId },
@@ -1397,7 +1703,7 @@ function parseScheduledAt(raw: string | undefined): Date | null | "invalid" {
  * schemas do not carry; base-field validation mirrors the legacy rules.
  */
 export async function saveSupervisorTraining(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   raw: unknown
 ): Promise<SupervisorResult<{ id: string; created: boolean }>> {
   const parsed = unifiedTrainingSchema.safeParse(raw);
@@ -1465,6 +1771,16 @@ export async function saveSupervisorTraining(
   };
 
   if (!input.courseId) {
+    /* CREATE path stays SUPERVISOR-only (draft-first authoring is the
+     * supervisor's flow); managers edit existing courses. The tenant +
+     * creator identity are hard-bound to the SESSION — never the
+     * client. */
+    if (ctx.role !== "EDUCATIONAL_SUPERVISOR") {
+      return fail(
+        "إنشاء التدريبات من مساحة المشرفين متاح للمشرف التربوي فقط — استخدم «إدارة الدورات»",
+        "FORBIDDEN"
+      );
+    }
     const programError = await assertProgramInScope(ctx.schoolId, input.programId);
     if (programError) return programError;
     const created = await db.course.create({
@@ -1482,8 +1798,15 @@ export async function saveSupervisorTraining(
     return { ok: true, data: { id: created.id, created: true } };
   }
 
-  const course = await courseInScope(ctx, input.courseId);
-  if (!course) return fail("التدريب غير موجود أو خارج نطاق مدرستك", "FORBIDDEN");
+  /* Ownership gate — the unified info form's UPDATE path mutates course
+   * details: owner-supervisor or school-manager only. */
+  const course = await courseToManage(ctx, input.courseId);
+  if (!course) {
+    return fail(
+      "التدريب غير موجود أو خارج نطاق مدرستك — أو لا تملك صلاحية تعديله",
+      "FORBIDDEN"
+    );
+  }
 
   const programError = await assertProgramInScope(ctx.schoolId, input.programId);
   if (programError) return programError;
@@ -1503,7 +1826,7 @@ export async function saveSupervisorTraining(
  * course). Tenant-fenced; the R2 object is released best-effort.
  */
 export async function deleteSupervisorTrainingAttachment(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   attachmentId: string
 ): Promise<SupervisorResult<{ id: string }>> {
   const attachment = await db.attachment.findUnique({
@@ -1513,8 +1836,15 @@ export async function deleteSupervisorTrainingAttachment(
   if (!attachment || !attachment.courseId) {
     return fail("المرفق غير موجود", "NOT_FOUND");
   }
-  const course = await courseInScope(ctx, attachment.courseId);
-  if (!course) return fail("خارج نطاق مدرستك — العملية مرفوضة", "FORBIDDEN");
+  /* Ownership gate — deleting/replacing an attachment mutates course
+   * content: owner-supervisor or school-manager only. */
+  const course = await courseToManage(ctx, attachment.courseId);
+  if (!course) {
+    return fail(
+      "خارج نطاق مدرستك أو لا تملك صلاحية تعديل هذا التدريب — العملية مرفوضة",
+      "FORBIDDEN"
+    );
+  }
 
   await db.attachment.delete({ where: { id: attachment.id } });
 
@@ -1543,11 +1873,15 @@ const passingPercentSchema = z.object({
  * threshold stays consistent between question edits.
  */
 export async function setSupervisorAssessmentPassingPercent(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   raw: unknown
 ): Promise<SupervisorResult<{ id: string; passingPercent: number; passingScore: number }>> {
   const parsed = passingPercentSchema.safeParse(raw);
   if (!parsed.success) return zodFail(parsed.error);
+
+  /* Ownership gate — the passing threshold is an exam SETTING. */
+  const manageError = await assertAssessmentManage(ctx, parsed.data.assessmentId);
+  if (manageError) return manageError;
 
   const assessment = await db.assessment.findUnique({
     where: { id: parsed.data.assessmentId },
@@ -1611,14 +1945,21 @@ export interface PublishTrainingSummary {
  * training and no partial publish can linger.
  */
 export async function publishSupervisorTraining(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   raw: unknown
 ): Promise<SupervisorResult<PublishTrainingSummary>> {
   const parsed = publishTrainingSchema.safeParse(raw);
   if (!parsed.success) return zodFail(parsed.error);
 
-  const course = await courseInScope(ctx, parsed.data.courseId);
-  if (!course) return fail("التدريب غير موجود أو خارج نطاق مدرستك", "FORBIDDEN");
+  /* Ownership gate — publishing flips visibility for the whole school:
+   * owner-supervisor or school-manager only. */
+  const course = await courseToManage(ctx, parsed.data.courseId);
+  if (!course) {
+    return fail(
+      "التدريب غير موجود أو خارج نطاق مدرستك — أو لا تملك صلاحية نشره",
+      "FORBIDDEN"
+    );
+  }
 
   const [sectionCount, lessons] = await Promise.all([
     db.courseSection.count({ where: { courseId: course.id } }),
@@ -1756,6 +2097,13 @@ export interface TrainingWorkspace {
     meetingUrl: string | null;
     youtubeUrl: string | null;
     supervisorInstructionsAr: string | null;
+    /** The course's REAL creator (Course.createdById) + display name —
+     * every workspace renders the creator for accountability; the page
+     * computes canManageCourse(ctx, course) from it server-side. */
+    createdById: string;
+    creatorName: string;
+    /** Tenant scope — required by canManageCourse on the page. */
+    schoolId: string | null;
     instructorName: string;
     schoolName: string;
   };
@@ -1858,7 +2206,7 @@ function parseQuestionAnswerKey(
  * same tenant fence as every other supervisor read (courseInScope).
  */
 export async function getSupervisorTrainingWorkspace(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   courseId: string
 ): Promise<SupervisorResult<TrainingWorkspace>> {
   const course = await courseInScope(ctx, courseId);
@@ -1868,6 +2216,7 @@ export async function getSupervisorTrainingWorkspace(
     db.course.findUnique({
       where: { id: courseId },
       include: {
+        createdBy: { select: { name: true } },
         instructor: { select: { name: true } },
         school: { select: { nameAr: true } },
         sections: {
@@ -1943,7 +2292,10 @@ export async function getSupervisorTrainingWorkspace(
         meetingUrl: row.meetingUrl,
         youtubeUrl: row.youtubeUrl,
         supervisorInstructionsAr: row.supervisorInstructionsAr,
-        instructorName: row.instructor?.name ?? ctx.name,
+        createdById: row.createdById,
+        creatorName: row.createdBy?.name ?? "—",
+        schoolId: row.schoolId,
+        instructorName: row.instructor?.name ?? row.createdBy?.name ?? "—",
         schoolName: row.school?.nameAr ?? "مدرستك",
       },
       coverUrl: coverAttachment ? publicUrlFor(coverAttachment.storageKey) : null,
@@ -2062,8 +2414,16 @@ export interface SupervisorDraftHandle {
  * same as saveSupervisorTraining's create path.
  */
 export async function ensureSupervisorTrainingDraft(
-  ctx: SupervisorTrainingContext
+  ctx: TrainingStaffContext
 ): Promise<SupervisorResult<SupervisorDraftHandle>> {
+  /* Draft-first creation stays SUPERVISOR-only (same rule as the
+   * unified create path) — managers edit existing courses. */
+  if (ctx.role !== "EDUCATIONAL_SUPERVISOR") {
+    return fail(
+      "إنشاء التدريبات من مساحة المشرفين متاح للمشرف التربوي فقط — استخدم «إدارة الدورات»",
+      "FORBIDDEN"
+    );
+  }
   const existing = await db.course.findFirst({
     where: {
       schoolId: ctx.schoolId,
@@ -2099,7 +2459,7 @@ export async function ensureSupervisorTrainingDraft(
   return { ok: true, data: { id: created.id, created: true } };
 }
 
-/* ---------------------- Academy: my trainings ---------------------- */
+/* ------------------ Academy: school-wide trainings ----------------- */
 
 export interface SupervisorAcademyTrainingRow {
   id: string;
@@ -2114,19 +2474,36 @@ export interface SupervisorAcademyTrainingRow {
   hasSurvey: boolean;
   updatedAt: string;
   publishedAt: string | null;
+  /** The course's REAL creator (Course.createdBy.name) — shown on every
+   * card for audit and accountability. */
+  creatorName: string;
+  /** True when the viewer created this course (createdById === ctx.id). */
+  isOwn: boolean;
+  /** Manage permission for THIS viewer on THIS course: the owner
+   * supervisor or the two school managers. Drives which actions the UI
+   * offers — the server re-verifies on every mutation anyway. */
+  canManage: boolean;
 }
 
 /**
- * The trainings the CURRENT supervisor created (createdById), any
- * status — the Academy workspace list. School-fenced; archived rows
- * included with their own pill so nothing the supervisor built ever
- * disappears from their view.
+ * ALL supervisor-created courses of the viewer's school (any status,
+ * drafts included), each row stamped with its creator and the viewer's
+ * manage permission:
+ *   • a supervisor sees their colleagues' courses READ-ONLY (view is
+     school-wide; Edit/Delete stay owner-only — enforced server-side in
+     every mutation through courseToManage);
+ *   • SCHOOL_MANAGER / DEVELOPMENT_OFFICE_MANAGER can manage every row.
+ * School-fenced; archived rows included with their own pill so nothing
+ * the school built ever disappears from the directory.
  */
 export async function listSupervisorAcademyTrainings(
-  ctx: SupervisorTrainingContext
+  ctx: TrainingStaffContext
 ): Promise<SupervisorAcademyTrainingRow[]> {
   const rows = await db.course.findMany({
-    where: { schoolId: ctx.schoolId, createdById: ctx.id },
+    where: {
+      schoolId: ctx.schoolId,
+      createdBy: { role: "EDUCATIONAL_SUPERVISOR" },
+    },
     orderBy: { updatedAt: "desc" },
     take: 60,
     select: {
@@ -2137,6 +2514,9 @@ export async function listSupervisorAcademyTrainings(
       estimatedHours: true,
       updatedAt: true,
       publishedAt: true,
+      createdById: true,
+      schoolId: true,
+      createdBy: { select: { name: true } },
       _count: { select: { sections: true, enrollments: true } },
     },
   });
@@ -2181,6 +2561,9 @@ export async function listSupervisorAcademyTrainings(
     hasSurvey: surveyCourses.has(row.id),
     updatedAt: row.updatedAt.toISOString(),
     publishedAt: row.publishedAt ? row.publishedAt.toISOString() : null,
+    creatorName: row.createdBy.name,
+    isOwn: row.createdById === ctx.id,
+    canManage: canManageCourse(ctx, row),
   }));
 }
 
@@ -2227,7 +2610,7 @@ export interface SupervisorTrainingProgress {
  * Certificate, SurveyResponse. Every query is school/course fenced.
  */
 export async function getSupervisorTrainingProgress(
-  ctx: SupervisorTrainingContext,
+  ctx: TrainingStaffContext,
   courseId: string
 ): Promise<SupervisorResult<SupervisorTrainingProgress>> {
   const course = await courseInScope(ctx, courseId);

@@ -1,6 +1,7 @@
-import Link from "next/link";
+ import Link from "next/link";
 import {
   ClipboardCheck,
+  Eye,
   GraduationCap,
   MonitorPlay,
   Pencil,
@@ -23,33 +24,31 @@ import { TRAINING_DOMAINS } from "@/config/training-domains";
 import {
   listSupervisorAcademyTrainings,
   type SupervisorAcademyTrainingRow,
-  type SupervisorTrainingContext,
+  type TrainingStaffContext,
 } from "@/lib/supervision/training";
 
 /* ------------------------------------------------------------------ */
-/* Training Management — the Educational Supervisor's ONE unified       */
-/* training listing (rendered on /supervision/training).                */
+/* Training Management — the school-wide supervisor-training listing    */
+/* (rendered on /supervision/training).                                 */
 /*                                                                      */
-/* Every training they created (any status — drafts included) appears   */
-/* here EXACTLY ONCE. The public /academy page no longer hosts this     */
-/* listing: it renders the PURE learner catalog there so the supervisor */
-/* browses the academy EXACTLY as their teachers do — management lives  */
-/* on its own page, learner view on its own page.                       */
+/* ONE listing for THREE roles, stamped with the REAL creator of every  */
+/* course (Course.createdBy — DB-resolved, never a client claim):       */
+/*   • the owner supervisor gets Open/Manage · Edit · Delete on their   */
+/*     OWN courses;                                                     */
+/*   • every OTHER supervisor's course is VIEW-ONLY for them — the      */
+/*     card carries a plain «اطلاع» link and NO enabled editing         */
+/*     controls (the server re-verifies ownership on every mutation     */
+/*     anyway — the UI never lies);                                     */
+/*   • SCHOOL_MANAGER (المدير العام) + DEVELOPMENT_OFFICE_MANAGER get   */
+/*     the full management set on EVERY row of their school.            */
 /*                                                                      */
 /* ONE data path only: the same tenant-fenced supervision service       */
 /* (listSupervisorAcademyTrainings). The URL-driven search/filters      */
-/* narrow THAT list for display — no second query, no second dataset,  */
-/* no parallel rendering logic.                                         */
+/* narrow THAT list for display — no second query, no second dataset.  */
 /*                                                                      */
-/* Every card carries the full management set WITHOUT opening the       */
-/* training first:                                                      */
-/*   • Open/Manage — the unified workspace (/supervision/training/id),  */
-/*   • Edit        — the SAME unified page deep-linked straight to the  */
-/*                   editable info form (#training-info anchor),        */
-/*   • Delete      — the EXISTING secure confirmation dialog reused     */
-/*                   (same action, same service, same DELETE word; the  */
-/*                   button's default redirectTo keeps the supervisor   */
-/*                   HERE on /supervision/training after deletion).     */
+/* Delete NEVER deletes directly — it opens the SAME secure             */
+/* confirmation dialog, whose default redirectTo keeps the actor HERE   */
+/* on /supervision/training after the deletion commits.                 */
 /* ------------------------------------------------------------------ */
 
 /** Same field styling as the shared catalog filters (blue brand). */
@@ -63,8 +62,8 @@ export async function SupervisorTrainingManageListing({
   q = "",
   category = "",
 }: {
-  /** Session-resolved supervisor context (requireSupervisorContext). */
-  ctx: SupervisorTrainingContext;
+  /** Session-resolved training-staff context (requireTrainingStaffContext). */
+  ctx: TrainingStaffContext;
   q?: string;
   category?: string;
 }) {
@@ -94,19 +93,26 @@ export async function SupervisorTrainingManageListing({
             className="flex flex-wrap items-center gap-2 text-sm font-black text-foreground"
           >
             <MonitorPlay className="size-4 text-brand-600" aria-hidden="true" />
-            تدريباتي — مساحة إدارة التدريب
+            تدريبات المشرفين — مدرستك
             <span className="rounded-full bg-brand-600/10 px-2 py-0.5 text-[10px] font-bold text-brand-600">
               {trainings.length}
             </span>
           </h2>
+          <p className="mt-1 text-[11px] text-muted-foreground">
+            {ctx.role === "EDUCATIONAL_SUPERVISOR"
+              ? "تدريباتك قابلة للتعديل والحذف — تدريبات زملائك تظهر للاطلاع فقط."
+              : "صلاحية إدارة كاملة على كل تدريبات المشرفين في مدرستك — مع اسم منشئ كل تدريب."}
+          </p>
         </div>
-        <Link
-          href="/supervision/training/new"
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-brand-600 px-4 py-2.5 text-sm font-bold text-white transition-colors hover:bg-brand-700"
-        >
-          <Plus className="size-4" aria-hidden="true" />
-          إنشاء تدريب جديد
-        </Link>
+        {ctx.role === "EDUCATIONAL_SUPERVISOR" && (
+          <Link
+            href="/supervision/training/new"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-brand-600 px-4 py-2.5 text-sm font-bold text-white transition-colors hover:bg-brand-700"
+          >
+            <Plus className="size-4" aria-hidden="true" />
+            إنشاء تدريب جديد
+          </Link>
+        )}
       </div>
 
       {/* Search + filters — URL-driven GET form, same pattern as the
@@ -176,8 +182,16 @@ export async function SupervisorTrainingManageListing({
             />
           ) : (
             <EmptyHint
-              title="لم تنشئ تدريبات بعد"
-              description="اضغط «إنشاء تدريب جديد» — الصفحة تفتح فورًا بكل أقسامها جاهزة للتعديل، ويبقى تدريبك مسودة حتى تنشره."
+              title={
+                ctx.role === "EDUCATIONAL_SUPERVISOR"
+                  ? "لم تنشئ تدريبات بعد"
+                  : "لا توجد تدريبات منشأة من المشرفين بعد"
+              }
+              description={
+                ctx.role === "EDUCATIONAL_SUPERVISOR"
+                  ? "اضغط «إنشاء تدريب جديد» — الصفحة تفتح فورًا بكل أقسامها جاهزة للتعديل، ويبقى تدريبك مسودة حتى تنشره."
+                  : "تظهر هنا كل تدريبات المشرفين التربويين في مدرستك فور إنشائها — بخاصية الإدارة الكاملة لكل تدريب."
+              }
             />
           )
         ) : (
@@ -200,9 +214,24 @@ function TrainingCard({ training }: { training: SupervisorAcademyTrainingRow }) 
           <p className="truncate text-sm font-black text-foreground">
             {training.titleAr}
           </p>
-          <p className="mt-0.5 text-[11px] text-muted-foreground">
-            آخر تحديث {formatDate(new Date(training.updatedAt))}
-            {training.estimatedHours ? ` · ${training.estimatedHours} ساعات` : ""}
+          {/* Creator attribution — the REAL creator from the DB, on every
+              card, for audit and accountability. */}
+          <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+            <span>
+              بواسطة{" "}
+              <span className="font-bold text-foreground">
+                {training.creatorName}
+              </span>
+            </span>
+            {training.isOwn && (
+              <span className="rounded-full bg-brand-600/10 px-2 py-0.5 text-[10px] font-bold text-brand-600">
+                تدريبك
+              </span>
+            )}
+            <span>· آخر تحديث {formatDate(new Date(training.updatedAt))}</span>
+            {training.estimatedHours
+              ? ` · ${training.estimatedHours} ساعات`
+              : ""}
           </p>
         </div>
         <Pill tone={statusTone(training.status)}>
@@ -235,32 +264,46 @@ function TrainingCard({ training }: { training: SupervisorAcademyTrainingRow }) 
         )}
       </div>
 
-      {/* Open/Manage (blue) + Edit (blue outline, jumps straight to the
-          editable info form) + Delete (red outline) sit side by side.
-          Delete NEVER deletes directly — it opens the SAME secure
-          confirmation dialog used here before, and after the deletion
-          commits the supervisor stays HERE on /supervision/training. */}
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        <Link
-          href={`/supervision/training/${training.id}`}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-bold text-white transition-colors hover:bg-brand-700"
-        >
-          <GraduationCap className="size-3.5" aria-hidden="true" />
-          فتح مساحة إدارة التدريب
-        </Link>
-        <Link
-          href={`/supervision/training/${training.id}#training-info`}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-brand-600/40 bg-card px-3 py-1.5 text-xs font-bold text-brand-700 transition-colors hover:bg-brand-50"
-        >
-          <Pencil className="size-3.5" aria-hidden="true" />
-          تحرير التدريب
-        </Link>
-        <DeleteTrainingButton
-          courseId={training.id}
-          courseTitle={training.titleAr}
-          lessonsCount={training.lessonsCount}
-        />
-      </div>
+      {/* Ownership-aware actions — the UI matches the SERVER rule exactly
+          (canManageCourse): owner supervisor or school manager gets the
+          full management set; anyone else gets a read-only view link with
+          NO misleading enabled editing controls. */}
+      {training.canManage ? (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <Link
+            href={`/supervision/training/${training.id}`}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-bold text-white transition-colors hover:bg-brand-700"
+          >
+            <GraduationCap className="size-3.5" aria-hidden="true" />
+            فتح مساحة إدارة التدريب
+          </Link>
+          <Link
+            href={`/supervision/training/${training.id}#training-info`}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-brand-600/40 bg-card px-3 py-1.5 text-xs font-bold text-brand-700 transition-colors hover:bg-brand-50"
+          >
+            <Pencil className="size-3.5" aria-hidden="true" />
+            تحرير التدريب
+          </Link>
+          <DeleteTrainingButton
+            courseId={training.id}
+            courseTitle={training.titleAr}
+            lessonsCount={training.lessonsCount}
+          />
+        </div>
+      ) : (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <Link
+            href={`/supervision/training/${training.id}`}
+            className="inline-flex items-center gap-1.5 rounded-lg border bg-card px-3 py-1.5 text-xs font-bold text-muted-foreground transition-colors hover:bg-accent"
+          >
+            <Eye className="size-3.5" aria-hidden="true" />
+            عرض التدريب (اطلاع فقط)
+          </Link>
+          <span className="text-[11px] text-muted-foreground">
+            تعديل وحذف متاحان لمنشئ التدريب ومديري المدرسة فقط.
+          </span>
+        </div>
+      )}
     </li>
   );
 }

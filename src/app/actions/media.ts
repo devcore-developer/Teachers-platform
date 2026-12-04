@@ -70,6 +70,31 @@ function isManager(user: { role: string }): boolean {
   return (MANAGER_ROLES as readonly string[]).includes(user.role);
 }
 
+/**
+ * OWNERSHIP gate for course-bound media registration (covers, course
+ * attachments, lesson videos). Mirrors the supervision service rule:
+ *   • SUPER_ADMIN               -> any record;
+ *   • SCHOOL_MANAGER + DEVELOPMENT_OFFICE_MANAGER -> own school only;
+ *   • EDUCATIONAL_SUPERVISOR    -> own-school courses THEY created
+ *                                 (Course.createdById from the DB —
+ *                                 never a client-supplied owner id).
+ * A supervisor can therefore never attach media to another
+ * supervisor's course, even by calling this action directly.
+ */
+function canManageCourseMedia(
+  user: { id: string; role: string; schoolId: string | null },
+  record: { createdById: string; schoolId: string | null }
+): boolean {
+  if (user.role === "SUPER_ADMIN") return true;
+  if (record.schoolId === null || record.schoolId !== user.schoolId) {
+    return false;
+  }
+  if (user.role === "SCHOOL_MANAGER" || user.role === "DEVELOPMENT_OFFICE_MANAGER") {
+    return true;
+  }
+  return user.role === "EDUCATIONAL_SUPERVISOR" && record.createdById === user.id;
+}
+
 /* ------------------------------------------------------------------ */
 /* 1) Request a presigned direct-upload URL                             */
 /* ------------------------------------------------------------------ */
@@ -275,10 +300,10 @@ export async function confirmMediaUploadAction(
     if (attachTo.type === "course-cover") {
       const course = await db.course.findUnique({
         where: { id: attachTo.courseId },
-        select: { schoolId: true, coverAttachmentId: true },
+        select: { createdById: true, schoolId: true, coverAttachmentId: true },
       });
       if (!course) return { ok: false, message: "الدورة غير موجودة." };
-      if (user.role !== "SUPER_ADMIN" && course.schoolId !== user.schoolId) {
+      if (!canManageCourseMedia(user, course)) {
         return { ok: false, message: "لا تملك صلاحية التعديل على هذه الدورة." };
       }
       const oldUrl = await urlOfAttachment(course.coverAttachmentId);
@@ -335,11 +360,14 @@ export async function confirmMediaUploadAction(
     if (attachTo.type === "course-attachment") {
       const course = await db.course.findUnique({
         where: { id: attachTo.courseId },
-        select: { schoolId: true },
+        select: { createdById: true, schoolId: true },
       });
       if (!course) return { ok: false, message: "الدورة غير موجودة." };
-      if (user.role !== "SUPER_ADMIN" && course.schoolId !== user.schoolId) {
-        return { ok: false, message: "لا تملك صلاحية إضافة مرفقات لهذه الدورة." };
+      if (!canManageCourseMedia(user, course)) {
+        return {
+          ok: false,
+          message: "لا تملك صلاحية إضافة مرفقات لهذه الدورة.",
+        };
       }
       const attachment = await db.attachment.create({
         data: {
@@ -361,12 +389,16 @@ export async function confirmMediaUploadAction(
       where: { id: attachTo.lessonId },
       select: {
         attachmentId: true,
-        section: { select: { course: { select: { schoolId: true } } } },
+        section: {
+          select: {
+            course: { select: { createdById: true, schoolId: true } },
+          },
+        },
       },
     });
     if (!lesson) return { ok: false, message: "الدرس غير موجود." };
-    const courseSchoolId = lesson.section?.course?.schoolId ?? null;
-    if (user.role !== "SUPER_ADMIN" && courseSchoolId !== user.schoolId) {
+    const courseRow = lesson.section?.course ?? null;
+    if (!courseRow || !canManageCourseMedia(user, courseRow)) {
       return { ok: false, message: "لا تملك صلاحية التعديل على هذا الدرس." };
     }
     const oldUrl = await urlOfAttachment(lesson.attachmentId);
