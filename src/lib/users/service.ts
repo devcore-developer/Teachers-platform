@@ -503,7 +503,150 @@ export async function setAccountActive(
   });
   return { ok: true, data: toSafeUser(updated) };
 }
+/* ------------------------------------------------------------------ */
+/* Secure account deletion (SUPER_ADMIN + SCHOOL_MANAGER only)          */
+/* ------------------------------------------------------------------ */
 
+export type DeleteAccountResult = AuthResult<SafeAccount>;
+
+/**
+ * Delete ONE user account — the destructive counterpart of
+ * setAccountActive, with a deliberately NARROWER actor set.
+ *
+ * DELETION STRATEGY — SOFT DELETION (deactivation), by schema necessity:
+ * the Prisma schema anchors institutional history to User rows with
+ * onDelete: Restrict — Certificate.teacher/issuedBy, Course.createdBy,
+ * TrainingProgram.createdBy, Assessment.createdBy, AssessmentAttempt.user,
+ * Survey.owner, FollowUp teacher/supervisor/creator, Attachment.uploadedBy
+ * and Assignment.creator/submission.teacher. A user who issued or received
+ * certificates, created courses/assessments or sat exam attempts is
+ * PHYSICALLY UNDELETABLE without destroying those records — exactly the
+ * institutional history the platform must preserve (certificate
+ * verification keeps resolving to a real identity). Deletion therefore
+ * means, inside ONE transaction:
+ *   1. isActive = false  — authenticateCredentials rejects the account;
+ *   2. tokenVersion++    — every live session dies on the next request
+ *                          (getCurrentUser re-reads the DB and compares tv);
+ *   3. outstanding one-time tokens (password reset / email verification)
+ *      are purged — a deleted account cannot even complete a recovery
+ *      flow. The login screen shows the existing INACTIVE message.
+ * Identity is preserved on purpose: certificates, course authorship and
+ * audit anchors keep pointing at the real (now deactivated) account —
+ * no orphaned references, no anonymization of institutional records.
+ * Reversal is possible only through the existing setAccountActive toggle
+ * by the same administrative actors (a deliberate recovery hatch).
+ *
+ * AUTHORIZATION CONTRACT (single source, server-side, in order):
+ *   1. Only SUPER_ADMIN and SCHOOL_MANAGER may delete — deliberately
+ *      narrower than the activation toggle: DEVELOPMENT_OFFICE_MANAGER
+ *      (and every other role) is rejected even though it can toggle.
+ *   2. Self-deletion is impossible — checked HERE, not in the UI, so
+ *      direct server-action calls cannot bypass it.
+ *   3. The target is loaded from the DATABASE — no client-supplied
+ *      role/school/ownership field exists in this signature at all.
+ *   4. Already-deleted targets are an idempotent no-op (safe double-click).
+ *   5. SUPER_ADMIN rows are protected for everyone (platform-owner class).
+ *   6. SCHOOL_MANAGER may delete ONLY accounts whose schoolId equals the
+ *      actor's DB-session school — cross-school targets are rejected.
+ */
+export async function deleteUserAccount(
+  userId: string,
+  actor: AdminContext
+): Promise<DeleteAccountResult> {
+  // 1) Deletion is granted to exactly two roles. Defense in depth: this
+  //    gate holds even when the action-level redirect is bypassed by a
+  //    direct call with a forged context.
+  if (actor.role !== "SUPER_ADMIN" && actor.role !== "SCHOOL_MANAGER") {
+    return {
+      ok: false,
+      message: "حذف الحسابات متاح للمدير العام ومدير المنصة فقط",
+      code: "FORBIDDEN",
+    };
+  }
+
+  // 2) Nobody deletes their own currently authenticated account.
+  if (userId === actor.id) {
+    return {
+      ok: false,
+      message: "لا يمكنك حذف حسابك الشخصي",
+      code: "FORBIDDEN",
+    };
+  }
+
+  // 3) Target identity comes from the database — never the client.
+  const target = await db.user.findUnique({
+    where: { id: userId },
+    include: { school: { select: { id: true, nameAr: true } } },
+  });
+  if (!target) {
+    return { ok: false, message: "المستخدم غير موجود", code: "NOT_FOUND" };
+  }
+
+  // 4) Idempotent re-delete — the UI hides the action on deleted rows;
+  //    a stale row or double-submit changes nothing and reports success.
+  if (!target.isActive) {
+    return { ok: true, data: toSafeUser(target) };
+  }
+
+  // 5) SUPER_ADMIN rows are protected for everyone.
+  if (target.role === "SUPER_ADMIN") {
+    return {
+      ok: false,
+      message: "حسابات مدير المنصة محمية — لا يمكن حذفها",
+      code: "FORBIDDEN",
+    };
+  }
+
+  // 6) School fence — the manager's schoolId comes from the DB session
+  //    (AdminContext), the target's from the DB row; nothing client-side
+  //    participates in the comparison.
+  if (
+    actor.role === "SCHOOL_MANAGER" &&
+    target.schoolId !== actor.schoolId
+  ) {
+    return {
+      ok: false,
+      message: "لا يمكنك حذف حسابات خارج مدرستك — العملية مرفوضة",
+      code: "FORBIDDEN",
+    };
+  }
+
+  // 7) The deletion itself: deactivate + revoke sessions + purge one-time
+  //    tokens, atomically. Historical rows (certificates, courses,
+  //    attempts, surveys, follow-ups, messages, growth events …) are NOT
+  //    touched — they keep their real creator/owner identity.
+  await db.$transaction(async (tx) => {
+    await tx.user.update({
+      where: { id: userId },
+      data: { isActive: false, tokenVersion: { increment: 1 } },
+    });
+    await tx.passwordResetToken.deleteMany({ where: { userId } });
+    await tx.emailVerificationToken.deleteMany({ where: { userId } });
+  });
+
+  const updated = await db.user.findUnique({
+    where: { id: userId },
+    include: { school: { select: { id: true, nameAr: true } } },
+  });
+  if (!updated) {
+    // The row cannot legitimately disappear (deletion is soft), so this
+    // is a data anomaly — fail closed rather than assert non-null.
+    return { ok: false, message: "المستخدم غير موجود", code: "NOT_FOUND" };
+  }
+
+  // 8) Audit trail — the platform's deletion audit is the structured
+  //    server-log convention (same as [school-delete]): actor identity +
+  //    role, target identity + role + school, timestamp. No secrets, no
+  //    password material, no tokens — only ids and role keys.
+  console.log(
+    `[user-delete] actor=${actor.id} actorRole=${actor.role} ` +
+      `target=${userId} targetRole=${target.role} ` +
+      `targetSchool=${target.schoolId ?? "null"} ` +
+      `deletedAt=${new Date().toISOString()} method=soft-delete`
+  );
+
+  return { ok: true, data: toSafeUser(updated) };
+}
 /* ------------------------------------------------------------------ */
 /* Role-scoped read helpers (supervisor / deputy boundaries)            */
 /* ------------------------------------------------------------------ */

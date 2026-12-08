@@ -4,6 +4,7 @@ import { ChevronLeft, ChevronRight, UserRound } from "lucide-react";
 import { PageHeader } from "@/components/layout/page-header";
 import { DirectoryFilters } from "@/components/users/directory-filters";
 import { StaffCreateForm } from "@/components/users/staff-create-form";
+import { UserDeleteButton } from "@/components/users/user-delete-button";
 import { StatusBadge } from "@/components/platform/status-badge";
 import { EmptyState } from "@/components/platform/empty-state";
 import {
@@ -84,6 +85,23 @@ export default async function UsersPage({
     );
     sp.set("page", String(page));
     return `/users?${sp.toString()}`;
+  }
+
+  /**
+   * Server-side delete-visibility per row (presentation convenience —
+   * the REAL enforcement is deleteUserAccount in the service layer, so
+   * a tampered request can never widen this). Deletion is granted to
+   * SUPER_ADMIN (platform-wide) and SCHOOL_MANAGER (the directory is
+   * already structurally forced to their own school); the office
+   * manager keeps the reversible activation toggle but never deletion.
+   * Self and SUPER_ADMIN rows never qualify; already-deleted rows hide
+   * the action.
+   */
+  function canDeleteRow(row: { id: string; role: string; isActive: boolean }): boolean {
+    if (row.id === ctx.id) return false;
+    if (row.role === "SUPER_ADMIN") return false;
+    if (!row.isActive) return false;
+    return ctx.role === "SUPER_ADMIN" || ctx.role === "SCHOOL_MANAGER";
   }
 
   return (
@@ -178,13 +196,24 @@ export default async function UsersPage({
                             {user.lastLoginLabel ?? "لم يسجّل بعد"}
                           </TableCell>
                           <TableCell>
-                            <Link
-                              href={`/users/${user.id}`}
-                              className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold text-brand-600 transition-colors hover:bg-brand-50 hover:text-brand-700"
-                            >
-                              التفاصيل
-                              <ChevronLeft className="size-3.5" aria-hidden="true" />
-                            </Link>
+                            <div className="flex items-center gap-1">
+                              <Link
+                                href={`/users/${user.id}`}
+                                className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold text-brand-600 transition-colors hover:bg-brand-50 hover:text-brand-700"
+                              >
+                                التفاصيل
+                                <ChevronLeft className="size-3.5" aria-hidden="true" />
+                              </Link>
+                              {canDeleteRow(user) && (
+                                <UserDeleteButton
+                                  userId={user.id}
+                                  userName={user.name}
+                                  userEmail={user.email}
+                                  roleLabel={roleLabel(user.role)}
+                                  schoolName={user.schoolName}
+                                />
+                              )}
+                            </div>
                           </TableCell>
                         </TableRow>
                       ))}

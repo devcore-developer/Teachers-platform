@@ -17,6 +17,7 @@ import { PageHeader } from "@/components/layout/page-header";
 import { SectionCard } from "@/components/platform/section-card";
 import { StatusBadge } from "@/components/platform/status-badge";
 import { UserStatusToggle } from "@/components/users/user-status-toggle";
+import { UserDeleteButton } from "@/components/users/user-delete-button";
 import { EmailVerifyButton } from "@/components/users/email-verify-button";
 import {
   DeputyScopeForm,
@@ -72,6 +73,20 @@ export default async function UserDetailPage({
   const canToggle = !isSelf && !isSuperAdminTarget;
   const canEditProfile = !isSuperAdminTarget;
 
+  /**
+   * Server-side delete eligibility (presentation only — the service
+   * layer re-enforces everything). Same contract as the directory list:
+   * SUPER_ADMIN platform-wide, SCHOOL_MANAGER within their own school,
+   * the office manager never; never self, never SUPER_ADMIN rows, and
+   * the action hides on already-deleted accounts.
+   */
+  const canDelete =
+    !isSelf &&
+    !isSuperAdminTarget &&
+    user.isActive &&
+    (ctx.role === "SUPER_ADMIN" ||
+      (ctx.role === "SCHOOL_MANAGER" && targetSchoolId === ctx.schoolId));
+
   return (
     <div>
       <PageHeader
@@ -89,17 +104,28 @@ export default async function UserDetailPage({
           title="بيانات الحساب"
           description="قيم حقيقية من قاعدة البيانات — لا تُعرض كلمات المرور أو التوكنات إطلاقًا."
           action={
-            <UserStatusToggle
-              userId={user.id}
-              userName={user.name}
-              isActive={user.isActive}
-              disabled={!canToggle}
-              disabledReason={
-                isSelf
-                  ? "لا يمكنك تغيير حالة حسابك الحالي"
-                  : "حسابات مدير المنصة محمية"
-              }
-            />
+            <div className="flex items-center gap-3">
+              {canDelete && (
+                <UserDeleteButton
+                  userId={user.id}
+                  userName={user.name}
+                  userEmail={user.email}
+                  roleLabel={roleLabel(user.role)}
+                  schoolName={user.school?.nameAr ?? null}
+                />
+              )}
+              <UserStatusToggle
+                userId={user.id}
+                userName={user.name}
+                isActive={user.isActive}
+                disabled={!canToggle}
+                disabledReason={
+                  isSelf
+                    ? "لا يمكنك تغيير حالة حسابك الحالي"
+                    : "حسابات مدير المنصة محمية"
+                }
+              />
+            </div>
           }
         >
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">

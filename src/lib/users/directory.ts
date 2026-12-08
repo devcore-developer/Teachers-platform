@@ -615,6 +615,7 @@ export async function verifyUserEmailByAdmin(
   return { ok: true, data: { id: target.id, name: target.name } };
 }
 
+
 /* ------------------------------------------------------------------ */
 /* Profile updates                                                      */
 /* ------------------------------------------------------------------ */
