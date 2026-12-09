@@ -203,7 +203,14 @@ export interface CertificateView {
   effectiveStatus: CertificateEffectiveStatus;
   issuedAt: Date;
   expiresAt: Date | null;
-  teacherId: string;
+  /**
+   * Nullable since PERMANENT account deletion: a historical certificate
+   * whose holder was physically deleted keeps teacherId null (FK
+   * SetNull). Consumers must handle null (e.g. skip teacher-profile
+   * links) — the record itself remains fully viewable, with the holder
+   * shown as "—".
+   */
+  teacherId: string | null;
   teacherName: string;
   school: CertificateSchoolInfo;
   contentTitle: string | null;
@@ -912,12 +919,17 @@ export async function revokeCertificate(
     select: { teacherId: true, titleAr: true },
   });
   if (revokedRow) {
-    await notifyCertificateRevoked({
-      teacherId: revokedRow.teacherId,
-      certificateId: input.certificateId,
-      titleAr: revokedRow.titleAr,
-      reason: input.reason,
-    });
+    // teacherId is null after PERMANENT account deletion — there is no
+    // live teacher to notify; the revocation itself and its audit event
+    // above are already committed, so the flow still completes.
+    if (revokedRow.teacherId) {
+      await notifyCertificateRevoked({
+        teacherId: revokedRow.teacherId,
+        certificateId: input.certificateId,
+        titleAr: revokedRow.titleAr,
+        reason: input.reason,
+      });
+    }
   }
 
   return { ok: true, data: { id: input.certificateId, status: "REVOKED" } };
@@ -983,7 +995,7 @@ export async function listCertificatesForManage(
         id: row.id,
         certificateNumber: row.certificateNumber,
         titleAr: row.titleAr,
-        teacherName: row.teacher.name,
+        teacherName: row.teacher?.name ?? "—",
         contentTitle: row.course?.titleAr ?? row.program?.nameAr ?? null,
         contentType:
           row.courseId !== null
@@ -1035,7 +1047,7 @@ export async function listCertificatesForTeacher(
       id: row.id,
       certificateNumber: row.certificateNumber,
       titleAr: row.titleAr,
-      teacherName: row.teacher.name,
+      teacherName: row.teacher?.name ?? "—",
       contentTitle: row.course?.titleAr ?? row.program?.nameAr ?? null,
       contentType:
         row.courseId !== null
@@ -1214,8 +1226,11 @@ export async function getCertificateView(
       effectiveStatus: effectiveStatusOf(row),
       issuedAt: row.issuedAt,
       expiresAt: row.expiresAt,
-      teacherId: row.teacher.id,
-      teacherName: row.teacher.name,
+      // Nullable after PERMANENT account deletion (FK SetNull) — the
+      // historical certificate stays fully viewable with teacherId
+      // null; UI consumers must handle null (skip teacher links).
+      teacherId: row.teacher?.id ?? null,
+      teacherName: row.teacher?.name ?? "—",
       school: {
         nameAr: row.school.nameAr,
         nameEn: row.school.nameEn,
@@ -1228,17 +1243,20 @@ export async function getCertificateView(
       },
       contentTitle: row.course?.titleAr ?? row.program?.nameAr ?? null,
       // Gender-correct form chosen here (server-side) — see the helper
-      // above; the sheet never hardcodes one form.
+      // above; the sheet never hardcodes one form. teacher is null
+      // after PERMANENT deletion → the neutral form is used.
       completionStatement: completionStatementFor(
-        row.teacher.branch?.gendersCsv
+        row.teacher?.branch?.gendersCsv
       ),
       trainingHours: row.course?.estimatedHours ?? null,
-      supervisorName: row.teacher.teacherSupervision?.supervisor?.name ?? null,
+      supervisorName: row.teacher?.teacherSupervision?.supervisor?.name ?? null,
       // Multi-branch: branch name + manager resolved through the teacher's
       // branch — shown on the sheet only when BOTH exist (never fabricated,
       // never another branch's manager, never the school manager's name).
-      branchName: row.teacher.branch?.nameAr ?? null,
-      branchManagerName: row.teacher.branch?.branchManager?.name ?? null,
+      // All null after PERMANENT deletion (relation SetNull) — honest
+      // degradation, never a substitute name.
+      branchName: row.teacher?.branch?.nameAr ?? null,
+      branchManagerName: row.teacher?.branch?.branchManager?.name ?? null,
       issuerName: row.issuedBy?.name ?? null,
       issuerRoleLabel: row.issuerRoleLabel,
       schoolSignatoryName: row.schoolSignatoryName,
@@ -1328,7 +1346,7 @@ export async function verifyCertificate(
       certificate: {
         certificateNumber: row.certificateNumber,
         titleAr: row.titleAr,
-        teacherName: row.teacher.name,
+        teacherName: row.teacher?.name ?? "—",
         schoolName: row.school.nameAr,
         contentTitle: row.course?.titleAr ?? row.program?.nameAr ?? null,
         issuedAt: row.issuedAt,

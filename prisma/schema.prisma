@@ -21,8 +21,9 @@ generator client {
 }
 
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_DATABASE_URL")
 }
 
 /**
@@ -502,12 +503,12 @@ model TrainingProgram {
   category          String
   /// DRAFT | PUBLISHED | ARCHIVED — validated with Zod on write.
   status            String   @default("DRAFT")
-  createdById       String
+  createdById       String?
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
 
   school    School?     @relation(fields: [schoolId], references: [id], onDelete: Restrict)
-  createdBy User        @relation("ProgramCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  createdBy User?       @relation("ProgramCreator", fields: [createdById], references: [id], onDelete: SetNull)
   cover     Attachment? @relation("ProgramCover", fields: [coverAttachmentId], references: [id], onDelete: SetNull)
 
   courses      Course[]
@@ -580,14 +581,14 @@ model Course {
   status                    String    @default("DRAFT")
   /// Set on the first successful publish; kept while archived.
   publishedAt               DateTime?
-  createdById               String
+  createdById               String?
   createdAt                 DateTime  @default(now())
   updatedAt                 DateTime  @updatedAt
 
   program    TrainingProgram? @relation(fields: [programId], references: [id], onDelete: SetNull)
   school     School?          @relation(fields: [schoolId], references: [id], onDelete: Restrict)
   instructor User?            @relation("CourseInstructor", fields: [instructorId], references: [id], onDelete: SetNull)
-  createdBy  User             @relation("CourseCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  createdBy  User?            @relation("CourseCreator", fields: [createdById], references: [id], onDelete: SetNull)
   cover      Attachment?      @relation("CourseCover", fields: [coverAttachmentId], references: [id], onDelete: SetNull)
 
   watchStates    LessonWatchState[]
@@ -727,7 +728,7 @@ model Attachment {
   lessonId     String?
   /// Owning program for program covers (optional).
   programId    String?
-  uploadedById String
+  uploadedById String?
   createdAt    DateTime @default(now())
 
   course           Course?          @relation("CourseFiles", fields: [courseId], references: [id], onDelete: Cascade)
@@ -739,7 +740,7 @@ model Attachment {
   programCoverFor  TrainingProgram? @relation("ProgramCover")
   /// Reverse link for the lesson primary-media reference.
   primaryForLesson CourseLesson?    @relation("LessonPrimaryAttachment")
-  uploadedBy       User             @relation("AttachmentUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
+  uploadedBy       User?            @relation("AttachmentUploader", fields: [uploadedById], references: [id], onDelete: SetNull)
 
   @@index([courseId])
   @@index([lessonId])
@@ -842,13 +843,13 @@ model Assessment {
   /// Denormalized sum of question points — recomputed by the service
   /// layer inside the same transaction as every question mutation.
   maxScore         Int       @default(0)
-  createdById      String
+  createdById      String?
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
 
   school    School? @relation(fields: [schoolId], references: [id], onDelete: Restrict)
   course    Course? @relation(fields: [courseId], references: [id], onDelete: SetNull)
-  createdBy User    @relation("AssessmentCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  createdBy User?   @relation("AssessmentCreator", fields: [createdById], references: [id], onDelete: SetNull)
 
   questions AssessmentQuestion[]
   attempts  AssessmentAttempt[]
@@ -910,7 +911,7 @@ model AssessmentQuestion {
 model AssessmentAttempt {
   id               String    @id @default(cuid())
   assessmentId     String
-  userId           String
+  userId           String?
   /// IN_PROGRESS | EXPIRED | NEEDS_REVIEW | PASSED | FAILED
   status           String    @default("IN_PROGRESS")
   startedAt        DateTime  @default(now())
@@ -939,7 +940,7 @@ model AssessmentAttempt {
   updatedAt        DateTime  @updatedAt
 
   assessment Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
-  user       User       @relation("AttemptOwner", fields: [userId], references: [id], onDelete: Restrict)
+  user       User?      @relation("AttemptOwner", fields: [userId], references: [id], onDelete: SetNull)
   reviewedBy User?      @relation("AttemptReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
 
   @@index([assessmentId])
@@ -971,8 +972,8 @@ model Assignment {
   lessonId  String?
   lesson    CourseLesson?    @relation(fields: [lessonId], references: [id], onDelete: SetNull)
 
-  createdById String
-  createdBy   User   @relation("CreatedAssignments", fields: [createdById], references: [id])
+  createdById String?
+  createdBy   User?  @relation("CreatedAssignments", fields: [createdById], references: [id], onDelete: SetNull)
 
   titleAr       String
   titleEn       String?
@@ -1032,8 +1033,8 @@ model AssignmentSubmission {
   id           String     @id @default(cuid())
   assignmentId String
   assignment   Assignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
-  teacherId    String
-  teacher      User       @relation("AssignmentSubmissions", fields: [teacherId], references: [id])
+  teacherId    String?
+  teacher      User?      @relation("AssignmentSubmissions", fields: [teacherId], references: [id], onDelete: SetNull)
   // Denormalized tenant key — every scoping query uses this column.
   schoolId     String
 
@@ -1133,9 +1134,12 @@ model Certificate {
   school   School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
 
   /// The certified teacher. Always an active TEACHER of the owning
-  /// school (service-enforced on every write — never client-trusted).
-  teacherId String
-  teacher   User   @relation("CertificateOwner", fields: [teacherId], references: [id], onDelete: Restrict)
+  /// school at issuance (service-enforced — never client-trusted).
+  /// PERMANENT account deletion nulls this FK (SetNull); the holderName
+  /// snapshot below keeps the certificate and its public verification
+  /// valid — historical records are preserved, never cascade-deleted.
+  teacherId String?
+  teacher   User?  @relation("CertificateOwner", fields: [teacherId], references: [id], onDelete: SetNull)
 
   /// Human-readable serial (MQ-YYYY-XXXXXX) — unique, printed on the
   /// certificate and accepted by the verification search.
@@ -1164,8 +1168,10 @@ model Certificate {
   expiresAt DateTime?
 
   /// Issuance audit: who issued it + issuing-authority label snapshot.
-  issuedById      String
-  issuedBy        User    @relation("CertificateIssuer", fields: [issuedById], references: [id])
+  /// The issuer's account may later be PERMANENTLY deleted — the FK is
+  /// then nulled (SetNull) and issuedByName keeps the historical name.
+  issuedById      String?
+  issuedBy        User?   @relation("CertificateIssuer", fields: [issuedById], references: [id], onDelete: SetNull)
   issuerRoleLabel String?
 
   /// Revocation audit (null while ISSUED).
@@ -1184,6 +1190,13 @@ model Certificate {
   /// hardcoded). Null = legacy certificate or no manager existed then.
   schoolSignatoryName  String?
   schoolSignatoryTitle String?
+  /// Historical snapshot of the CERTIFIED TEACHER's display name at
+  /// issuance time — the certificate stays fully verifiable after the
+  /// account row is PERMANENTLY deleted (teacher FK nulled by SetNull).
+  holderName           String?
+  /// Historical snapshot of the ISSUING ACTOR's display name (same
+  /// purpose — survives the physical deletion of the issuer account).
+  issuedByName         String?
   createdAt            DateTime @default(now())
   updatedAt            DateTime @updatedAt
 
@@ -1288,8 +1301,10 @@ model Survey {
   school   School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
 
   /// Authoring user (office manager or supervisor within their scope).
-  ownerUserId String
-  owner       User   @relation("SurveyOwner", fields: [ownerUserId], references: [id], onDelete: Restrict)
+  /// Nullable after PERMANENT account deletion (SetNull) — the survey
+  /// itself is institutional history and survives its author.
+  ownerUserId String?
+  owner       User?  @relation("SurveyOwner", fields: [ownerUserId], references: [id], onDelete: SetNull)
 
   titleAr        String
   titleEn        String?
@@ -1504,17 +1519,19 @@ model FollowUp {
   school   School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
 
   /// The followed-up teacher (active TEACHER of the owning school).
-  teacherId String
-  teacher   User   @relation("FollowUpTeacher", fields: [teacherId], references: [id], onDelete: Restrict)
+  /// Nullable after PERMANENT account deletion (SetNull) — the record
+  /// remains as institutional history.
+  teacherId String?
+  teacher   User?  @relation("FollowUpTeacher", fields: [teacherId], references: [id], onDelete: SetNull)
 
   /// Responsible supervisor — must cover the teacher (assigned or via
   /// branch grant); office managers may assign any school supervisor.
-  supervisorId String
-  supervisor   User   @relation("FollowUpSupervisor", fields: [supervisorId], references: [id], onDelete: Restrict)
+  supervisorId String?
+  supervisor   User?  @relation("FollowUpSupervisor", fields: [supervisorId], references: [id], onDelete: SetNull)
 
   /// Creator (manager or the supervisor themself) — audit anchor.
-  createdById String
-  createdBy   User   @relation("FollowUpCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  createdById String?
+  createdBy   User?  @relation("FollowUpCreator", fields: [createdById], references: [id], onDelete: SetNull)
 
   titleAr        String
   purposeAr      String?

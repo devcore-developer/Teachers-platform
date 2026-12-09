@@ -134,8 +134,10 @@ async function courseInScope(
 ): Promise<{
   id: string;
   /** The course's ACTUAL creator (Course.createdById) — the ownership
-   * anchor for the manage-permission decision; never client-supplied. */
-  createdById: string;
+   * anchor for the manage-permission decision; never client-supplied.
+   * Null once the creator account was PERMANENTLY deleted (SetNull):
+   * no supervisor ownership remains, only school managers manage it. */
+  createdById: string | null;
   schoolId: string | null;
   status: string;
   publishedAt: Date | null;
@@ -181,7 +183,9 @@ async function courseInScope(
 /** The manage-permission predicate (pure, exported for tests/UI). */
 export function canManageCourse(
   ctx: TrainingStaffContext,
-  course: { createdById: string; schoolId: string | null }
+  // createdById is nullable since PERMANENT account deletion (SetNull) —
+  // a detached course has no creator, so no supervisor can own it.
+  course: { createdById: string | null; schoolId: string | null }
 ): boolean {
   if (course.schoolId !== ctx.schoolId) return false;
   if (
@@ -202,12 +206,7 @@ export function canManageCourse(
 async function courseToManage(
   ctx: TrainingStaffContext,
   courseId: string
-): Promise<
-  | (NonNullable<Awaited<ReturnType<typeof courseInScope>>> & {
-      createdById: string;
-    })
-  | null
-> {
+): Promise<NonNullable<Awaited<ReturnType<typeof courseInScope>>> | null> {
   const course = await courseInScope(ctx, courseId);
   if (!course || !canManageCourse(ctx, course)) return null;
   return course;
@@ -1224,7 +1223,8 @@ export async function getSupervisorDashboard(
     pendingFollowUps: followUps.map((row) => ({
       id: row.id,
       titleAr: row.titleAr,
-      teacherName: row.teacher.name,
+      // Null-safe: the followed-up teacher may have been PERMANENTLY deleted.
+      teacherName: row.teacher?.name ?? "—",
       followUpDate: row.followUpDate,
       status: row.status,
     })),
@@ -2099,8 +2099,9 @@ export interface TrainingWorkspace {
     supervisorInstructionsAr: string | null;
     /** The course's REAL creator (Course.createdById) + display name —
      * every workspace renders the creator for accountability; the page
-     * computes canManageCourse(ctx, course) from it server-side. */
-    createdById: string;
+     * computes canManageCourse(ctx, course) from it server-side. Null
+     * once the creator account was PERMANENTLY deleted (SetNull). */
+    createdById: string | null;
     creatorName: string;
     /** Tenant scope — required by canManageCourse on the page. */
     schoolId: string | null;
@@ -2561,7 +2562,8 @@ export async function listSupervisorAcademyTrainings(
     hasSurvey: surveyCourses.has(row.id),
     updatedAt: row.updatedAt.toISOString(),
     publishedAt: row.publishedAt ? row.publishedAt.toISOString() : null,
-    creatorName: row.createdBy.name,
+    // Null-safe: the creator account may have been PERMANENTLY deleted.
+    creatorName: row.createdBy?.name ?? "—",
     isOwn: row.createdById === ctx.id,
     canManage: canManageCourse(ctx, row),
   }));
@@ -2711,6 +2713,9 @@ export async function getSupervisorTrainingProgress(
     { attemptsCount: number; needsReviewCount: number; bestPercentage: number | null; bestPassed: boolean | null }
   >();
   for (const attempt of attempts) {
+    // Attempts of PERMANENTLY deleted accounts (userId null) can no
+    // longer be attributed to a learner — skip them, keep the rest.
+    if (attempt.userId === null) continue;
     const current = examByUser.get(attempt.userId) ?? {
       attemptsCount: 0,
       needsReviewCount: 0,

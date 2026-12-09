@@ -15,6 +15,7 @@ import {
   verifyUserEmailByAdmin,
 } from "@/lib/users/directory";
 import { setAccountActive, deleteUserAccount } from "@/lib/users/service";
+
 /* ------------------------------------------------------------------ */
 /* Phase 4 server actions — thin wrappers. Every authorization rule     */
 /* lives in the service layer (src/lib/users/directory.ts + service.ts);*/
@@ -117,6 +118,34 @@ export async function setUserActiveAction(
       ? isActive
         ? "تم تفعيل الحساب"
         : "تم إيقاف الحساب وإنهاء جلساته النشطة"
+      : result.message,
+  };
+}
+
+/* ------------------------ Account deletion ------------------------- */
+
+/**
+ * Delete one user account PERMANENTLY (المدير العام within their school
+ * / مدير المنصة platform-wide). Thin wrapper ONLY — the entire
+ * authorization contract (actor set, self-deletion ban, SUPER_ADMIN-row
+ * protection, school fence) and the physical-deletion transaction live
+ * in the service layer, so a direct call with tampered parameters cannot
+ * bypass them.
+ */
+export async function deleteUserAccountAction(
+  userId: string
+): Promise<UserFormState> {
+  const ctx = await requireAdminContext();
+
+  const result = await deleteUserAccount(userId, ctx);
+  if (result.ok) {
+    refreshUserPaths(userId);
+  }
+
+  return {
+    ok: result.ok,
+    message: result.ok
+      ? `تم حذف حساب ${result.data.name} نهائيًا من قاعدة البيانات وإنهاء جميع جلساته — بريده الإلكتروني متاح الآن للتسجيل من جديد بحساب جديد تمامًا`
       : result.message,
   };
 }
@@ -233,31 +262,5 @@ export async function setDeputyScopeAction(
   return {
     ok: result.ok,
     message: result.ok ? "تم تحديث نطاق اطلاع الوكيل" : result.message,
-  };
-}
-/* ------------------------ Account deletion ------------------------- */
-
-/**
- * Delete one user account (المدير العام within their school / مدير
- * المنصة platform-wide). Thin wrapper ONLY — the entire authorization
- * contract (actor set, self-deletion ban, SUPER_ADMIN-row protection,
- * school fence) and the soft-deletion transaction live in the service
- * layer, so a direct call with tampered parameters cannot bypass them.
- */
-export async function deleteUserAccountAction(
-  userId: string
-): Promise<UserFormState> {
-  const ctx = await requireAdminContext();
-
-  const result = await deleteUserAccount(userId, ctx);
-  if (result.ok) {
-    refreshUserPaths(userId);
-  }
-
-  return {
-    ok: result.ok,
-    message: result.ok
-      ? `تم حذف حساب ${result.data.name} نهائيًا وإنهاء جميع جلساته — لن يستطيع الدخول مرة أخرى`
-      : result.message,
   };
 }

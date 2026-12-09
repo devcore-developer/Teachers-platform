@@ -477,6 +477,7 @@ export async function buildBundleReport(actor: ReportActor): Promise<ReportFile>
           titleAr: true,
           status: true,
           issuedAt: true,
+          holderName: true,
           teacher: { select: { name: true } },
           course: { select: { titleAr: true } },
         },
@@ -543,7 +544,9 @@ export async function buildBundleReport(actor: ReportActor): Promise<ReportFile>
     certificates: certificates.map((certificate) => ({
       id: certificate.id,
       serial: certificate.certificateNumber,
-      teacher: certificate.teacher.name,
+      // holderName snapshot keeps the report valid after the teacher's
+      // account was PERMANENTLY deleted (teacher relation is then null).
+      teacher: certificate.teacher?.name ?? certificate.holderName ?? "—",
       title: certificate.titleAr,
       course: certificate.course?.titleAr ?? "",
       status: certificate.status,

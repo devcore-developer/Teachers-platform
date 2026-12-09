@@ -704,7 +704,8 @@ export async function listSurveysForManage(
       anonymous: survey.anonymous,
       audienceMode: survey.audienceMode as SurveyAudienceMode,
       audienceLabel: SURVEY_AUDIENCE_LABELS[survey.audienceMode as SurveyAudienceMode] ?? survey.audienceMode,
-      ownerName: survey.owner.name,
+      // Null-safe: the authoring account may have been PERMANENTLY deleted.
+      ownerName: survey.owner?.name ?? "—",
       isOwn: survey.ownerUserId === ctx.id,
       contentTitle,
       questionsCount: survey._count.questions,
@@ -732,7 +733,7 @@ export interface SurveyManageView {
     allowMultipleResponses: boolean;
     linkResponsesEnabled: boolean;
     linkPairCode: string | null;
-    ownerUserId: string;
+    ownerUserId: string | null;
     programId: string | null;
     courseId: string | null;
     lessonId: string | null;
@@ -802,7 +803,9 @@ export async function getSurveyManageView(
       audienceMode: survey.audienceMode,
       targetBranchIdsJson: survey.targetBranchIdsJson,
       targetTeacherIdsJson: survey.targetTeacherIdsJson,
-      owner: { id: survey.owner.id, role: survey.owner.role },
+      // Null-safe: a deleted owner means no supervisor-coverage
+      // intersection — the configured audience stands as-is.
+      owner: survey.owner,
     }),
   ]);
 
@@ -829,7 +832,7 @@ export async function getSurveyManageView(
     audienceMode: survey.audienceMode as SurveyAudienceMode,
     audienceModeRaw: survey.audienceMode as SurveyAudienceMode,
     audienceLabel: SURVEY_AUDIENCE_LABELS[survey.audienceMode as SurveyAudienceMode] ?? survey.audienceMode,
-    ownerName: survey.owner.name,
+    ownerName: survey.owner?.name ?? "—",
     isOwn: survey.ownerUserId === ctx.id,
     contentTitle:
       survey.program?.nameAr ??
@@ -1236,7 +1239,8 @@ export async function listSurveysForTeacher(
         audienceMode: survey.audienceMode,
         targetBranchIdsJson: survey.targetBranchIdsJson,
         targetTeacherIdsJson: survey.targetTeacherIdsJson,
-        owner: { id: survey.owner.id, role: survey.owner.role },
+        // Null-safe: see resolveAudienceTeachers (deleted owner).
+        owner: survey.owner,
       },
       teacher
     );
@@ -1747,11 +1751,12 @@ interface ResultsSurvey {
   programId: string | null;
   courseId: string | null;
   linkPairCode: string | null;
-  ownerUserId: string;
+  ownerUserId: string | null;
   audienceMode: string;
   targetBranchIdsJson: string | null;
   targetTeacherIdsJson: string | null;
-  owner: { id: string; name: string; role: string };
+  /** Null once the authoring account was PERMANENTLY deleted (SetNull). */
+  owner: { id: string; name: string; role: string } | null;
 }
 
 function resultsFail(message: string, code: SurveyErrorCode) {
@@ -1828,7 +1833,7 @@ export async function getSurveyResults(
       audienceMode: survey.audienceMode,
       targetBranchIdsJson: survey.targetBranchIdsJson,
       targetTeacherIdsJson: survey.targetTeacherIdsJson,
-      owner: { id: survey.owner.id, role: survey.owner.role },
+      owner: survey.owner,
     }),
     db.surveyResponse.findMany({
       where: { surveyId, status: "SUBMITTED" },
@@ -2311,7 +2316,8 @@ export async function getSurveyMetrics(ctx: SurveyActor): Promise<SurveyResult<S
         audienceMode: survey.audienceMode,
         targetBranchIdsJson: survey.targetBranchIdsJson,
         targetTeacherIdsJson: survey.targetTeacherIdsJson,
-        owner: { id: survey.owner.id, role: survey.owner.role },
+        // Null-safe: see resolveAudienceTeachers (deleted owner).
+        owner: survey.owner,
       }).then((teachers) => teachers.length),
       db.surveyResponse.count({ where: { surveyId: survey.id, status: "SUBMITTED" } }),
     ]);

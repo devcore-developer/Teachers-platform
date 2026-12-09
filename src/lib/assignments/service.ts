@@ -540,7 +540,9 @@ async function loadSubmissionForReview(
   if (ctx.role === "EDUCATIONAL_SUPERVISOR") {
     const teachers = await supervisorTeacherIds(ctx);
     if (!teachers.ok) return teachers;
-    if (!teachers.data.includes(row.teacherId)) {
+    // teacherId is null once the submitting teacher's account was
+    // PERMANENTLY deleted — no supervision coverage can exist then.
+    if (row.teacherId !== null && !teachers.data.includes(row.teacherId)) {
       return assignmentFail(
         "هذا المعلم ليس ضمن المعلمين المشرف عليهم",
         "FORBIDDEN"
@@ -2000,9 +2002,11 @@ export async function listSubmissionsForReview(
     ok: true,
     data: rows.map((row) => ({
       id: row.id,
-      teacherId: row.teacherId,
-      teacherName: row.teacher.name,
-      branchName: row.teacher.branch?.nameAr ?? null,
+      // Null-safe: the submitting teacher may have been PERMANENTLY
+      // deleted (teacher FK set null) — honest placeholders.
+      teacherId: row.teacherId ?? "",
+      teacherName: row.teacher?.name ?? "—",
+      branchName: row.teacher?.branch?.nameAr ?? null,
       status: row.status as SubmissionStatus,
       isLate: row.isLate,
       submittedAt: row.submittedAt,
@@ -2056,8 +2060,9 @@ export async function listReviewQueue(
       submissionId: row.id,
       assignmentId: row.assignment.id,
       assignmentTitle: row.assignment.titleAr,
-      teacherId: row.teacher.id,
-      teacherName: row.teacher.name,
+      // Null-safe: the submitting teacher may have been PERMANENTLY deleted.
+      teacherId: row.teacher?.id ?? "",
+      teacherName: row.teacher?.name ?? "—",
       status: row.status as SubmissionStatus,
       isLate: row.isLate,
       lastSubmittedAt: row.lastSubmittedAt,
@@ -2119,10 +2124,12 @@ export async function getSubmissionForReview(
         hasRubric: criteria.length > 0,
       },
       teacher: {
-        id: row.data.teacher.id,
-        name: row.data.teacher.name,
-        email: row.data.teacher.email,
-        branchName: row.data.teacher.branch?.nameAr ?? null,
+        // Null-safe: the submitting teacher may have been PERMANENTLY
+        // deleted — honest placeholders instead of a crash.
+        id: row.data.teacher?.id ?? "",
+        name: row.data.teacher?.name ?? "—",
+        email: row.data.teacher?.email ?? "—",
+        branchName: row.data.teacher?.branch?.nameAr ?? null,
       },
       criteria: criteria.map((criterion) => ({
         id: criterion.id,
@@ -2210,12 +2217,15 @@ export async function returnSubmission(
   if (flipped.count !== 1) {
     return assignmentFail("حالة التسليم تغيّرت — حدّث الصفحة", "ALREADY_SUBMITTED");
   }
-  // Phase 11 — event notification (best-effort, post-commit).
-  await notifySubmissionReturned({
-    teacherId: row.data.teacherId,
-    assignmentId: row.data.assignment.id,
-    assignmentTitleAr: row.data.assignment.titleAr,
-  });
+  // Phase 11 — event notification (best-effort, post-commit). Skipped
+  // when the teacher account was PERMANENTLY deleted (teacherId null).
+  if (row.data.teacherId) {
+    await notifySubmissionReturned({
+      teacherId: row.data.teacherId,
+      assignmentId: row.data.assignment.id,
+      assignmentTitleAr: row.data.assignment.titleAr,
+    });
+  }
   return { ok: true, data: { id: row.data.id, status: "RETURNED" } };
 }
 
@@ -2330,14 +2340,17 @@ export async function gradeSubmission(
   if (!graded) {
     return assignmentFail("حالة التسليم تغيّرت — حدّث الصفحة", "ALREADY_SUBMITTED");
   }
-  // Phase 11 — event notification (best-effort, post-commit).
-  await notifySubmissionGraded({
-    teacherId: row.data.teacherId,
-    assignmentId: row.data.assignment.id,
-    assignmentTitleAr: row.data.assignment.titleAr,
-    scoreTotal: graded.scoreTotal,
-    totalPoints: row.data.assignment.totalPoints,
-  });
+  // Phase 11 — event notification (best-effort, post-commit). Skipped
+  // when the teacher account was PERMANENTLY deleted (teacherId null).
+  if (row.data.teacherId) {
+    await notifySubmissionGraded({
+      teacherId: row.data.teacherId,
+      assignmentId: row.data.assignment.id,
+      assignmentTitleAr: row.data.assignment.titleAr,
+      scoreTotal: graded.scoreTotal,
+      totalPoints: row.data.assignment.totalPoints,
+    });
+  }
   return { ok: true, data: graded };
 }
 

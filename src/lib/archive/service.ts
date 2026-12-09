@@ -79,7 +79,12 @@ async function recordArchiveEvent(input: {
 async function followUpOperationalScope(
   actor: AnalyticsActor,
   followUpId: string
-): Promise<AnalyticsResult<{ schoolId: string; titleAr: string; teacherId: string }>> {
+): Promise<AnalyticsResult<{ schoolId: string; titleAr: string; teacherId: string | null }>> {
+  // teacherId is `string | null` since PERMANENT account deletion: the
+  // FollowUp.teacher FK is SetNull for historical records whose teacher
+  // was physically deleted. Archiving/restoring such records must still
+  // WORK (they are institutional history), so the scope data carries
+  // the nullable id instead of blocking the operation.
   if (!canOperateArchive(actor.role) || !actor.schoolId) {
     return analyticsFail(
       "أرشفة سجلات المتابعة متاحة لمديري مكاتب التطوير والمشرفين التربويين فقط",
@@ -109,10 +114,17 @@ async function followUpOperationalScope(
     if (!isResponsible && !isCreator) {
       const coverage = await supervisorCoverage(actor, actor.schoolId);
       if (!coverage.ok) return coverage;
+      // PERMANENT DELETION: teacherId/teacher become null once the
+      // teacher's account was physically deleted — a deleted teacher
+      // can never be inside a live coverage scope, so coverage stays
+      // false and only responsible/creator supervisors may archive
+      // that historical record.
+      const teacher = followUp.teacher;
       covered =
-        coverage.data.teacherIds.includes(followUp.teacherId) ||
-        (followUp.teacher.branchId !== null &&
-          coverage.data.branchIds.includes(followUp.teacher.branchId));
+        teacher !== null &&
+        (coverage.data.teacherIds.includes(teacher.id) ||
+          (teacher.branchId !== null &&
+            coverage.data.branchIds.includes(teacher.branchId)));
     }
     if (!isResponsible && !isCreator && !covered) {
       return analyticsFail("سجل المتابعة خارج نطاق إشرافك", "FORBIDDEN");
@@ -665,7 +677,9 @@ export async function listArchivedRecords(
         status: "ARCHIVED",
         archivedAt: row.archivedAt,
         workflowStatus: row.status,
-        detail: `حالة السجل وقت الأرشفة: ${row.status} — المعلم: ${row.teacher.name}`,
+        // teacher is null after PERMANENT deletion — the archived
+        // record keeps its workflow status, the holder shows as "—".
+        detail: `حالة السجل وقت الأرشفة: ${row.status} — المعلم: ${row.teacher?.name ?? "—"}`,
       });
     }
   }
@@ -711,11 +725,14 @@ export async function listArchivableFollowUps(
     });
     return {
       ok: true,
+      // teacherName falls back to "—" when the teacher's account was
+      // PERMANENTLY deleted (relation SetNull) — the record stays
+      // archivable; it just has no live holder name to show.
       data: rows.map((row) => ({
         id: row.id,
         titleAr: row.titleAr,
         status: row.status,
-        teacherName: row.teacher.name,
+        teacherName: row.teacher?.name ?? "—",
         followUpDate: row.followUpDate,
       })),
     };
@@ -750,7 +767,7 @@ export async function listArchivableFollowUps(
         id: row.id,
         titleAr: row.titleAr,
         status: row.status,
-        teacherName: row.teacher.name,
+        teacherName: row.teacher?.name ?? "—",
         followUpDate: row.followUpDate,
       })),
     };

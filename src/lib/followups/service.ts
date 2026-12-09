@@ -256,7 +256,8 @@ async function loadFollowUpForOperation(ctx: SurveyActor, followUpId: string) {
     const isCreator = followUp.createdById === ctx.id;
     const covered = isResponsible
       ? true
-      : await supervisorCoversTeacher(ctx.id, followUp.schoolId, followUp.teacher);
+      : followUp.teacher !== null &&
+        (await supervisorCoversTeacher(ctx.id, followUp.schoolId, followUp.teacher));
     if (!isResponsible && !isCreator && !covered) {
       return { ok: false as const, error: surveyFail<never>("سجل المتابعة خارج نطاق إشرافك", "FORBIDDEN") };
     }
@@ -305,7 +306,9 @@ export async function updateFollowUp(
         return surveyFail("المعلم المحدد خارج نطاق إشرافك", "FORBIDDEN");
       }
     }
-    supervisorId = loaded.followUp.supervisorId === ctx.id ? ctx.id : loaded.followUp.supervisorId;
+    // A deleted responsible supervisor leaves supervisorId null — the
+    // acting (delegated) supervisor takes over the record.
+    supervisorId = loaded.followUp.supervisorId ?? ctx.id;
   } else {
     if (!input.supervisorId) {
       return surveyFail("حدد المشرف المسؤول عن المتابعة", "VALIDATION_ERROR");
@@ -425,15 +428,18 @@ export async function changeFollowUpStatus(
       },
     });
   });
-  // Phase 11 — event notification (best-effort, post-commit).
-  await notifyFollowUpStatusChanged({
-    followUpId: input.followUpId,
-    teacherId: followUp.teacherId,
-    titleAr: followUp.titleAr,
-    statusLabel: FOLLOW_UP_STATUS_LABELS[input.status] ?? input.status,
-    statusKey: input.status,
-    sharedWithTeacher: followUp.sharedWithTeacher,
-  });
+  // Phase 11 — event notification (best-effort, post-commit). Skipped
+  // when the teacher account was PERMANENTLY deleted (teacherId null).
+  if (followUp.teacherId) {
+    await notifyFollowUpStatusChanged({
+      followUpId: input.followUpId,
+      teacherId: followUp.teacherId,
+      titleAr: followUp.titleAr,
+      statusLabel: FOLLOW_UP_STATUS_LABELS[input.status] ?? input.status,
+      statusKey: input.status,
+      sharedWithTeacher: followUp.sharedWithTeacher,
+    });
+  }
   return { ok: true, data: { id: input.followUpId, status: input.status as FollowUpStatus } };
 }
 
@@ -476,8 +482,9 @@ export async function setFollowUpSharing(
     });
   });
   // Phase 11 — event notification: the teacher gains visibility exactly
-  // when sharing turns ON (best-effort, post-commit).
-  if (input.sharedWithTeacher) {
+  // when sharing turns ON (best-effort, post-commit). Skipped when the
+  // teacher account was PERMANENTLY deleted (teacherId null).
+  if (input.sharedWithTeacher && loaded.followUp.teacherId) {
     await notifyFollowUpShared({
       followUpId: input.followUpId,
       teacherId: loaded.followUp.teacherId,
@@ -563,9 +570,11 @@ export async function listFollowUps(
         id: followUp.id,
         titleAr: followUp.titleAr,
         status: followUp.status as FollowUpStatus,
-        teacherName: followUp.teacher.name,
-        teacherId: followUp.teacherId,
-        supervisorName: followUp.supervisor.name,
+        // Null-safe: the teacher/supervisor accounts may have been
+        // PERMANENTLY deleted (FKs set null) — honest placeholders.
+        teacherName: followUp.teacher?.name ?? "—",
+        teacherId: followUp.teacherId ?? "",
+        supervisorName: followUp.supervisor?.name ?? "—",
         followUpDate: followUp.followUpDate,
         nextFollowUpAt: followUp.nextFollowUpAt,
         sharedWithTeacher: followUp.sharedWithTeacher,
@@ -668,10 +677,11 @@ export async function getFollowUpManageView(
       nextFollowUpAt: detail.nextFollowUpAt,
       completedAt: detail.completedAt,
       sharedWithTeacher: detail.sharedWithTeacher,
-      teacherId: detail.teacherId,
-      teacherName: detail.teacher.name,
-      supervisorId: detail.supervisorId,
-      supervisorName: detail.supervisor.name,
+      teacherId: detail.teacherId ?? "",
+      // Null-safe: the accounts may have been PERMANENTLY deleted.
+      teacherName: detail.teacher?.name ?? "—",
+      supervisorId: detail.supervisorId ?? "",
+      supervisorName: detail.supervisor?.name ?? "—",
       programId: detail.programId,
       courseId: detail.courseId,
       surveyId: detail.surveyId,
@@ -752,7 +762,8 @@ export async function listSharedFollowUpsForTeacher(
       followUpDate: followUp.followUpDate,
       nextFollowUpAt: followUp.nextFollowUpAt,
       recommendationsAr: followUp.recommendationsAr,
-      supervisorName: followUp.supervisor.name,
+      // Null-safe: the supervisor account may have been PERMANENTLY deleted.
+      supervisorName: followUp.supervisor?.name ?? "—",
       programTitle: followUp.program?.nameAr ?? null,
       courseTitle: followUp.course?.titleAr ?? null,
     })),

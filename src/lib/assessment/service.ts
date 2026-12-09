@@ -780,9 +780,11 @@ export async function listAttemptsForManage(
       return {
         id: row.id,
         status: row.status,
-        userId: row.user.id,
-        userName: row.user.name,
-        userEmail: row.user.email,
+        // Null-safe: the attempt owner may have been PERMANENTLY deleted
+        // (user FK set null) — honest placeholders instead of a crash.
+        userId: row.user?.id ?? "",
+        userName: row.user?.name ?? "—",
+        userEmail: row.user?.email ?? "—",
         startedAt: row.startedAt,
         submittedAt: row.submittedAt,
         deadlineAt: row.deadlineAt,
@@ -2112,7 +2114,9 @@ export async function reviewAttempt(
 
   // Batch 1 — a reviewed PASSED attempt can be the final completion
   // key; run the same idempotent completion engine post-commit.
-  if (status === "PASSED" && attempt.assessment.courseId) {
+  // (userId is null once the owner account was PERMANENTLY deleted —
+  // there is no learning journey left to complete for them.)
+  if (status === "PASSED" && attempt.assessment.courseId && attempt.userId) {
     try {
       await maybeCompleteCourse(
         attempt.userId,
@@ -2211,9 +2215,10 @@ function toReadOnlyRow(
     assessmentId: row.assessment.id,
     assessmentTitle: row.assessment.titleAr,
     assessmentStatus: row.assessment.status,
-    teacherId: row.user.id,
-    teacherName: row.user.name,
-    schoolName: row.user.school?.nameAr ?? null,
+    // Null-safe: the attempt owner may have been PERMANENTLY deleted.
+    teacherId: row.user?.id ?? "",
+    teacherName: row.user?.name ?? "—",
+    schoolName: row.user?.school?.nameAr ?? null,
     status: row.status as AttemptStatus,
     submittedAt: row.submittedAt,
     earnedScore: row.earnedScore,

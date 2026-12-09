@@ -223,8 +223,13 @@ export interface ManaraCertificateProps {
 export function ManaraCertificate({ view, qrDataUrl }: ManaraCertificateProps) {
   const dateLabel = formatCompletionDate(view.issuedAt);
   const hoursLabel = formatTrainingHours(view.trainingHours);
-  const managerName = view.schoolSignatoryName ?? view.issuerName ?? "—";
-  const managerTitle = view.schoolSignatoryTitle ?? "مدير المدرسة";
+  // Signature NAME = the teacher's Branch Manager resolved server-side
+  // through the branch (view.branchManagerName — the same single rule
+  // as the printable sheet). The General Manager snapshot and the
+  // issuer name are NEVER substituted here; the printed TITLE stays
+  // «مدير المدرسة» and an unresolvable manager degrades to «—».
+  const managerName = view.branchManagerName ?? "—";
+  const managerTitle = "مدير المدرسة";
   const supervisorName = view.supervisorName ?? "—";
   const revoked = view.effectiveStatus === "REVOKED";
   const expired = view.effectiveStatus === "EXPIRED";
@@ -301,7 +306,7 @@ export function ManaraCertificate({ view, qrDataUrl }: ManaraCertificateProps) {
           <span />
         </div>
         {/* Gender-correct completion statement — chosen SERVER-SIDE
-           from the teacher's branch classification; rendered verbatim. */}
+   from the teacher's branch classification; rendered verbatim. */}
         <p className="mc-achieve">{view.completionStatement}</p>
         <div className="mc-course">
           «{view.contentTitle ?? "—"}»

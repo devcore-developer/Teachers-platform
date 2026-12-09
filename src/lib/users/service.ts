@@ -503,6 +503,7 @@ export async function setAccountActive(
   });
   return { ok: true, data: toSafeUser(updated) };
 }
+
 /* ------------------------------------------------------------------ */
 /* Secure account deletion (SUPER_ADMIN + SCHOOL_MANAGER only)          */
 /* ------------------------------------------------------------------ */
@@ -513,28 +514,37 @@ export type DeleteAccountResult = AuthResult<SafeAccount>;
  * Delete ONE user account — the destructive counterpart of
  * setAccountActive, with a deliberately NARROWER actor set.
  *
- * DELETION STRATEGY — SOFT DELETION (deactivation), by schema necessity:
- * the Prisma schema anchors institutional history to User rows with
- * onDelete: Restrict — Certificate.teacher/issuedBy, Course.createdBy,
- * TrainingProgram.createdBy, Assessment.createdBy, AssessmentAttempt.user,
- * Survey.owner, FollowUp teacher/supervisor/creator, Attachment.uploadedBy
- * and Assignment.creator/submission.teacher. A user who issued or received
- * certificates, created courses/assessments or sat exam attempts is
- * PHYSICALLY UNDELETABLE without destroying those records — exactly the
- * institutional history the platform must preserve (certificate
- * verification keeps resolving to a real identity). Deletion therefore
- * means, inside ONE transaction:
- *   1. isActive = false  — authenticateCredentials rejects the account;
- *   2. tokenVersion++    — every live session dies on the next request
- *                          (getCurrentUser re-reads the DB and compares tv);
- *   3. outstanding one-time tokens (password reset / email verification)
- *      are purged — a deleted account cannot even complete a recovery
- *      flow. The login screen shows the existing INACTIVE message.
- * Identity is preserved on purpose: certificates, course authorship and
- * audit anchors keep pointing at the real (now deactivated) account —
- * no orphaned references, no anonymization of institutional records.
- * Reversal is possible only through the existing setAccountActive toggle
- * by the same administrative actors (a deliberate recovery hatch).
+ * DELETION STRATEGY — PERMANENT PHYSICAL DELETION (explicit product
+ * requirement; NOT deactivation/suspension). The account row is removed
+ * from `users` inside ONE transaction, so:
+ *   1. The login credential ceases to exist — authenticateCredentials
+ *      finds no row and fails exactly like an unknown email.
+ *   2. The UNIQUE email is RELEASED IMMEDIATELY: registration
+ *      validation, duplicate-email checks and invitation flows
+ *      (`db.user.findUnique({ where: { email } })`) see a free email
+ *      and a new registration creates a completely NEW identity —
+ *      the old account is never restored or reused.
+ *   3. Every live JWT session dies on the next request (getCurrentUser
+ *      re-reads the DB; the missing row logs the session out), and the
+ *      one-time tokens (password reset / email verification) cascade-
+ *      away with the row via their onDelete: Cascade FKs.
+ *
+ * HISTORICAL DATA — preserved, never cascade-destroyed. The schema was
+ * reshaped for exactly this contract (migration
+ * 20251209000000_permanent_user_deletion): every institutional record
+ * that must outlive its author/participant now carries a NULLABLE User
+ * FK with `onDelete: SetNull` — Certificate.teacher/issuedBy (plus the
+ * holderName/issuedByName name snapshots that keep certificates and
+ * public verification valid), Course/TrainingProgram/Assessment
+ * createdBy, AssessmentAttempt.user, Assignment.createdBy,
+ * AssignmentSubmission.teacher, Survey.owner, FollowUp
+ * teacher/supervisor/creator and Attachment.uploadedBy. Strictly
+ * personal/ephemeral records (enrollments, lesson progress, completions,
+ * comments, messages, notifications, growth events, supervision rows,
+ * one-time tokens) keep their pre-existing `onDelete: Cascade` and
+ * disappear with the account. The FK actions do the work INSIDE the
+ * delete transaction — no broken foreign keys, no orphaned rows, and no
+ * hidden user record left behind to block email reuse.
  *
  * AUTHORIZATION CONTRACT (single source, server-side, in order):
  *   1. Only SUPER_ADMIN and SCHOOL_MANAGER may delete — deliberately
@@ -544,9 +554,10 @@ export type DeleteAccountResult = AuthResult<SafeAccount>;
  *      direct server-action calls cannot bypass it.
  *   3. The target is loaded from the DATABASE — no client-supplied
  *      role/school/ownership field exists in this signature at all.
- *   4. Already-deleted targets are an idempotent no-op (safe double-click).
- *   5. SUPER_ADMIN rows are protected for everyone (platform-owner class).
- *   6. SCHOOL_MANAGER may delete ONLY accounts whose schoolId equals the
+ *   4. SUPER_ADMIN rows are protected for everyone (platform-owner
+ *      class) — SUPER_ADMIN may delete every OTHER regular account
+ *      platform-wide, but never a SUPER_ADMIN row.
+ *   5. SCHOOL_MANAGER may delete ONLY accounts whose schoolId equals the
  *      actor's DB-session school — cross-school targets are rejected.
  */
 export async function deleteUserAccount(
@@ -582,13 +593,7 @@ export async function deleteUserAccount(
     return { ok: false, message: "المستخدم غير موجود", code: "NOT_FOUND" };
   }
 
-  // 4) Idempotent re-delete — the UI hides the action on deleted rows;
-  //    a stale row or double-submit changes nothing and reports success.
-  if (!target.isActive) {
-    return { ok: true, data: toSafeUser(target) };
-  }
-
-  // 5) SUPER_ADMIN rows are protected for everyone.
+  // 4) SUPER_ADMIN rows are protected for everyone.
   if (target.role === "SUPER_ADMIN") {
     return {
       ok: false,
@@ -597,7 +602,7 @@ export async function deleteUserAccount(
     };
   }
 
-  // 6) School fence — the manager's schoolId comes from the DB session
+  // 5) School fence — the manager's schoolId comes from the DB session
   //    (AdminContext), the target's from the DB row; nothing client-side
   //    participates in the comparison.
   if (
@@ -611,42 +616,39 @@ export async function deleteUserAccount(
     };
   }
 
-  // 7) The deletion itself: deactivate + revoke sessions + purge one-time
-  //    tokens, atomically. Historical rows (certificates, courses,
-  //    attempts, surveys, follow-ups, messages, growth events …) are NOT
-  //    touched — they keep their real creator/owner identity.
+  // 6) THE DELETION ITSELF — permanent, physical, atomic. One statement
+  //    inside one transaction: the DB-level referential actions declared
+  //    in the schema do the rest —
+  //      · CASCADE removes the strictly personal records (one-time
+  //        tokens, enrollments, lesson progress, completions, comments,
+  //        messages, notifications, growth events, supervision rows …);
+  //      · SET NULL detaches the institutional history (certificates,
+  //        courses, programs, assessments, attempts, assignments,
+  //        surveys, follow-ups, attachments) so it survives WITHOUT the
+  //        account — certificates stay verifiable through their
+  //        holderName/issuedByName snapshots.
+  //    The unique email dies with the row and is re-registerable
+  //    immediately; live sessions fail their next DB re-read.
   await db.$transaction(async (tx) => {
-    await tx.user.update({
-      where: { id: userId },
-      data: { isActive: false, tokenVersion: { increment: 1 } },
-    });
-    await tx.passwordResetToken.deleteMany({ where: { userId } });
-    await tx.emailVerificationToken.deleteMany({ where: { userId } });
+    await tx.user.delete({ where: { id: userId } });
   });
 
-  const updated = await db.user.findUnique({
-    where: { id: userId },
-    include: { school: { select: { id: true, nameAr: true } } },
-  });
-  if (!updated) {
-    // The row cannot legitimately disappear (deletion is soft), so this
-    // is a data anomaly — fail closed rather than assert non-null.
-    return { ok: false, message: "المستخدم غير موجود", code: "NOT_FOUND" };
-  }
-
-  // 8) Audit trail — the platform's deletion audit is the structured
+  // 7) Audit trail — the platform's deletion audit is the structured
   //    server-log convention (same as [school-delete]): actor identity +
-  //    role, target identity + role + school, timestamp. No secrets, no
-  //    password material, no tokens — only ids and role keys.
+  //    role, target identity + role + school, timestamp, method. No
+  //    secrets, no password material, no tokens — only ids and role keys.
   console.log(
     `[user-delete] actor=${actor.id} actorRole=${actor.role} ` +
       `target=${userId} targetRole=${target.role} ` +
       `targetSchool=${target.schoolId ?? "null"} ` +
-      `deletedAt=${new Date().toISOString()} method=soft-delete`
+      `deletedAt=${new Date().toISOString()} method=permanent-delete`
   );
 
-  return { ok: true, data: toSafeUser(updated) };
+  // The safe projection is built from the PRE-delete row (the account
+  // no longer exists to re-read) — used for the success message only.
+  return { ok: true, data: toSafeUser(target) };
 }
+
 /* ------------------------------------------------------------------ */
 /* Role-scoped read helpers (supervisor / deputy boundaries)            */
 /* ------------------------------------------------------------------ */

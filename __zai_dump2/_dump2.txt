@@ -3622,7 +3622,7 @@ export async function getSupervisorWorkspace(
     if (row.teacher && row.teacher.isActive && row.teacher.schoolId === supervisor.schoolId) {
       byId.set(row.teacher.id, {
         id: row.teacher.id,
-        name: row.teacher.name,
+        name: row.teacher?.name ?? "—",
         email: row.teacher.email,
         branchName: row.teacher.branch?.nameAr ?? null,
         source: "explicit",

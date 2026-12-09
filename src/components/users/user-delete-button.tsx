@@ -79,12 +79,12 @@ export function UserDeleteButton({
       </AlertDialogTrigger>
       <AlertDialogContent dir="rtl">
         <AlertDialogHeader>
-          <AlertDialogTitle>تأكيد حذف الحساب</AlertDialogTitle>
+          <AlertDialogTitle>تأكيد الحذف النهائي للحساب</AlertDialogTitle>
           <AlertDialogDescription asChild>
             <div className="space-y-3 text-start">
-              <p>
-                أنت على وشك حذف الحساب التالي نهائيًا. راجع بياناته قبل
-                التأكيد:
+              <p className="font-bold text-destructive">
+                هذا حذف نهائي — وليس إيقافًا أو تعليقًا. سيُزال الحساب التالي
+                نهائيًا من سجلات المستخدمين في المنصة:
               </p>
               <div className="rounded-xl border bg-muted/40 p-3.5 text-sm">
                 <p className="font-bold text-foreground">{userName}</p>
@@ -101,16 +101,24 @@ export function UserDeleteButton({
                 </p>
               </div>
               <ul className="list-disc space-y-1 pe-5 text-xs leading-relaxed text-muted-foreground">
-                <li>سيتم إنهاء جميع جلسات الحساب النشطة فورًا.</li>
-                <li>لن يستطيع صاحب الحساب تسجيل الدخول مرة أخرى.</li>
                 <li>
-                  السجلات المؤسسية (الشهادات والكورسات وسجل التدريب) تبقى
-                  محفوظة باسم صاحبها ولا تُحذف.
+                  سيُحذف الحساب نهائيًا من قاعدة البيانات ولن يظهر أبدًا
+                  كموقوف أو غير نشط — لا يمكن التراجع.
+                </li>
+                <li>ستنتهي جميع جلسات الحساب النشطة فورًا ولا يمكن الدخول إليه مجددًا.</li>
+                <li>
+                  سيصبح البريد الإلكتروني <span className="font-bold" dir="ltr">{userEmail}</span>{" "}
+                  متاحًا فورًا للتسجيل من جديد — الحساب الجديد سيكون هويةً
+                  جديدة تمامًا ببيانات تسجيل جديدة، ولن يستعيد الحساب القديم.
+                </li>
+                <li>
+                  السجلات المؤسسية (الشهادات القابلة للتحقق والكورسات وسجل
+                  التدريب والتقييم) تُحفظ ولا تُحذف.
                 </li>
               </ul>
               <p className="text-xs font-bold text-destructive">
-                هل أنت متأكد من حذف هذا الحساب؟ لا يمكن التراجع من هذه
-                الواجهة.
+                هل أنت متأكد من الحذف النهائي لهذا الحساب؟ لا يمكن التراجع بعد
+                التأكيد.
               </p>
             </div>
           </AlertDialogDescription>
@@ -125,7 +133,7 @@ export function UserDeleteButton({
               void handleDelete();
             }}
           >
-            {pending ? "جارٍ الحذف…" : "تأكيد الحذف"}
+            {pending ? "جارٍ الحذف النهائي…" : "تأكيد الحذف النهائي"}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

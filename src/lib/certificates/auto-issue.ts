@@ -6,8 +6,9 @@ import {
   CERT_NUMBER_RANDOM_LENGTH,
   CERTIFICATE_CODE_ALPHABET,
   IDENTIFIER_GENERATION_ATTEMPTS,
+  PLATFORM_NAME_AR,
 } from "@/config/certificates";
-import { resolveSchoolSignatory } from "@/lib/certificates/signatory";
+import { resolveTeacherBranchSignatory } from "@/lib/certificates/signatory";
 import { notifyCertificateIssued } from "@/lib/notifications/hooks";
 import { db } from "@/lib/db";
 
@@ -35,10 +36,9 @@ import { db } from "@/lib/db";
 /* ------------------------------------------------------------------ */
 
 const CERT_TITLE_PREFIX = "شهادة إتمام دورة";
-// No stored description: the old descriptive sentence (completion +
-// auto-issuance wording mentioning the platform) was removed from
-// certificates by design — the sheet renders the title, recipient,
-// course, info strip and QR verification only.
+const CERT_DESCRIPTION =
+  `أتمّ المعلم متطلبات الدورة التدريبية كاملة (الدروس والتقييمات) وفق ` +
+  `سجلات التعلّم في منصة ${PLATFORM_NAME_AR} — إصدار آلي عند استيفاء المتطلبات.`;
 /** Issuing-authority snapshot for system-issued certificates. */
 const AUTO_ISSUER_LABEL = "إصدار آلي — استيفاء متطلبات الدورة";
 
@@ -180,8 +180,17 @@ export async function issueCourseCompletionCertificate(
       };
     }
 
-    // Signatory snapshot — batch 2-b rule, no fallback, no fabrication.
-    const signatory = await resolveSchoolSignatory(teacher.schoolId);
+    // Signatory — the teacher's BRANCH MANAGER, resolved live through
+    // the assigned branch (teacher → branch → branchManagerId) and
+    // validated by the single shared rule (active BRANCH_MANAGER of the
+    // teacher's own school). Printed title stays «مدير المدرسة». No
+    // fallback to the General Manager, no fabrication: without a valid
+    // Branch Manager the auto-issuance stays pending (SIGNATORY_MISSING)
+    // and completes the moment the branch manager is assigned.
+    const signatory = await resolveTeacherBranchSignatory(
+      teacher.id,
+      teacher.schoolId
+    );
     if (!signatory) {
       return {
         certificateId: null,
@@ -256,8 +265,7 @@ export async function issueCourseCompletionCertificate(
               verificationCode,
               titleAr,
               titleEn,
-              // No descriptive copy on certificates (removed by design).
-              descriptionAr: null,
+              descriptionAr: CERT_DESCRIPTION,
               programId: null,
               courseId: course.id,
               status: "ISSUED",
@@ -268,6 +276,9 @@ export async function issueCourseCompletionCertificate(
               criteriaSnapshotJson: criteriaSnapshot,
               schoolSignatoryName: signatory.name,
               schoolSignatoryTitle: signatory.title,
+              // Snapshots that survive PERMANENT account deletion.
+              holderName: teacher.name,
+              issuedByName: teacher.name,
             },
             select: { id: true },
           });

@@ -47,10 +47,14 @@ export async function GET(
   }
 
   if (!allowed && user.role === "EDUCATIONAL_SUPERVISOR" && user.schoolId === submission.schoolId) {
-    const link = await db.teacherSupervisorAssignment.findUnique({
-      where: { teacherId: submission.teacherId },
-      select: { supervisorId: true, schoolId: true },
-    });
+    // teacherId is null once the submitting teacher's account is
+    // PERMANENTLY deleted — no supervisor link can exist then.
+    const link = submission.teacherId
+      ? await db.teacherSupervisorAssignment.findUnique({
+          where: { teacherId: submission.teacherId },
+          select: { supervisorId: true, schoolId: true },
+        })
+      : null;
     allowed = link?.supervisorId === user.id && link.schoolId === user.schoolId;
   }
 

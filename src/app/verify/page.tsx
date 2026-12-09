@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 
 import { PLATFORM_NAME_AR } from "@/config/certificates";
 import { db } from "@/lib/db";
+import { resolveTeacherBranchSignatory } from "@/lib/certificates/signatory";
 import { VerifyForm } from "./verify-form";
 
 /**
@@ -57,8 +58,9 @@ async function lookup(query: string): Promise<VerifiedCertificate | null> {
       status: true,
       issuedAt: true,
       expiresAt: true,
-      schoolSignatoryName: true,
-      schoolSignatoryTitle: true,
+      teacherId: true,
+      schoolId: true,
+      holderName: true,
       teacher: { select: { name: true } },
       school: { select: { nameAr: true, brandColor: true, logoUrl: true } },
       course: { select: { titleAr: true, estimatedHours: true } },
@@ -66,18 +68,32 @@ async function lookup(query: string): Promise<VerifiedCertificate | null> {
     },
   });
   if (!row) return null;
+
+  // Signature = the teacher's Branch Manager through the SAME single
+  // rule used by the printed sheet and the issuance gate (validated:
+  // active BRANCH_MANAGER of the teacher's own branch/school, title
+  // «مدير المدرسة»). The General Manager snapshot is NEVER printed
+  // here as a substitute; when the teacher's account was PERMANENTLY
+  // deleted (teacherId nulled) or no valid Branch Manager exists, the
+  // signature stays explicitly null and the card degrades honestly.
+  const signatory = row.teacherId
+    ? await resolveTeacherBranchSignatory(row.teacherId, row.schoolId)
+    : null;
+
   return {
     certificateNumber: row.certificateNumber,
     titleAr: row.titleAr,
-    teacherName: row.teacher.name,
+    // holderName snapshot keeps public verification valid after the
+    // account row is physically deleted.
+    teacherName: row.teacher?.name ?? row.holderName ?? "—",
     schoolName: row.school.nameAr,
     contentTitle: row.course?.titleAr ?? row.program?.nameAr ?? null,
     trainingHours: row.course?.estimatedHours ?? null,
     issuedAt: row.issuedAt,
     status: row.status,
     expiresAt: row.expiresAt,
-    signatoryName: row.schoolSignatoryName,
-    signatoryTitle: row.schoolSignatoryTitle,
+    signatoryName: signatory?.name ?? null,
+    signatoryTitle: signatory?.title ?? null,
     brandColor: row.school.brandColor,
     logoUrl: row.school.logoUrl,
   };

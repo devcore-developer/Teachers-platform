@@ -83,7 +83,9 @@ function isManager(user: { role: string }): boolean {
  */
 function canManageCourseMedia(
   user: { id: string; role: string; schoolId: string | null },
-  record: { createdById: string; schoolId: string | null }
+  // createdById is nullable since PERMANENT account deletion (SetNull) —
+  // a detached course has no creator, so no supervisor can own it.
+  record: { createdById: string | null; schoolId: string | null }
 ): boolean {
   if (user.role === "SUPER_ADMIN") return true;
   if (record.schoolId === null || record.schoolId !== user.schoolId) {

@@ -832,7 +832,7 @@ export async function listGrowthRoster(
   const rows = await buildGrowthRows(teachers);
   const roster: GrowthRosterRow[] = rows.map((row) => ({
     teacherId: row.teacher.id,
-    teacherName: row.teacher.name,
+    teacherName: row.teacher?.name ?? "—",
     email: row.teacher.email,
     schoolId: row.teacher.schoolId,
     schoolName: row.teacher.schoolName,

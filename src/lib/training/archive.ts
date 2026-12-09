@@ -127,6 +127,7 @@ export async function archiveYear(
       titleAr: true,
       status: true,
       issuedAt: true,
+      holderName: true,
       teacher: { select: { name: true } },
     },
   });
@@ -155,7 +156,8 @@ export async function archiveYear(
     certificates: certificates.map((certificate) => ({
       id: certificate.id,
       certificateNumber: certificate.certificateNumber,
-      teacherName: certificate.teacher.name,
+      // holderName snapshot survives PERMANENT account deletion.
+      teacherName: certificate.teacher?.name ?? certificate.holderName ?? "—",
       titleAr: certificate.titleAr,
       status: certificate.status,
       issuedAt: certificate.issuedAt.toISOString(),

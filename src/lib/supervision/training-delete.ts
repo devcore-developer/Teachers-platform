@@ -64,7 +64,9 @@ async function courseInScopeForDelete(
   courseId: string
 ): Promise<{
   id: string;
-  createdById: string;
+  /** Null once the creator account was PERMANENTLY deleted (SetNull) —
+   * no supervisor ownership remains, only school managers may delete. */
+  createdById: string | null;
   schoolId: string | null;
   coverAttachmentId: string | null;
 } | null> {

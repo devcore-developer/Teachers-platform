@@ -474,17 +474,21 @@ export async function submitImpactResponse(
     return { id: created.id, replaced: false };
   });
 
-  // Notify the survey owner (office/supervisor) — post-commit, best effort.
-  await notifyImpactResponseReceived({
-    ownerUserId: survey.ownerUserId,
-    courseId,
-    surveyId: survey.id,
-    courseTitleAr: (await db.course.findUnique({
-      where: { id: courseId },
-      select: { titleAr: true },
-    }))?.titleAr ?? "الدورة",
-    respondentName,
-  });
+  // Notify the survey owner (office/supervisor) — post-commit, best
+  // effort. Skipped when the owner account was PERMANENTLY deleted
+  // (ownerUserId nulled) — no notification endpoint exists then.
+  if (survey.ownerUserId) {
+    await notifyImpactResponseReceived({
+      ownerUserId: survey.ownerUserId,
+      courseId,
+      surveyId: survey.id,
+      courseTitleAr: (await db.course.findUnique({
+        where: { id: courseId },
+        select: { titleAr: true },
+      }))?.titleAr ?? "الدورة",
+      respondentName,
+    });
+  }
 
   return { ok: true, data: { responseId: transactionOutcome.id, replaced: transactionOutcome.replaced } };
 }

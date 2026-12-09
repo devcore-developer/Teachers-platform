@@ -854,7 +854,8 @@ export async function getSupervisorDashboard(
   const upcomingFollowUps = upcomingRows.map((row) => ({
     id: row.id,
     titleAr: row.titleAr,
-    teacherName: row.teacher.name,
+    // Null-safe: the followed-up teacher may have been PERMANENTLY deleted.
+    teacherName: row.teacher?.name ?? "—",
     followUpDate: row.followUpDate,
     status: row.status,
   }));

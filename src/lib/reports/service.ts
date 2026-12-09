@@ -693,16 +693,24 @@ async function teacherDirectoryReport(
   const percentagesByTeacher = new Map<string, number[]>();
   for (const attempt of attempts) {
     if (typeof attempt.percentage !== "number") continue;
+    // Attempts of PERMANENTLY deleted accounts (userId null) can no
+    // longer be attributed to a teacher — skip them, keep the rest.
+    if (attempt.userId === null) continue;
     const list = percentagesByTeacher.get(attempt.userId);
     if (list) list.push(attempt.percentage);
     else percentagesByTeacher.set(attempt.userId, [attempt.percentage]);
   }
   const submissionsByTeacher = new Map(
-    submissions.map((row) => [row.teacherId, row._count] as const)
+    submissions
+      .filter((row) => row.teacherId !== null)
+      .map((row) => [row.teacherId, row._count] as const)
   );
   const activeCertsByTeacher = new Map<string, number>();
   for (const certificate of certificates) {
-    if (effectiveStatusOf(certificate) === "ISSUED") {
+    if (
+      effectiveStatusOf(certificate) === "ISSUED" &&
+      certificate.teacherId !== null
+    ) {
       activeCertsByTeacher.set(
         certificate.teacherId,
         (activeCertsByTeacher.get(certificate.teacherId) ?? 0) + 1
@@ -1273,6 +1281,7 @@ async function certificatesReport(
       status: true,
       issuedAt: true,
       expiresAt: true,
+      holderName: true,
       teacher: { select: { name: true } },
       program: { select: { nameAr: true } },
       course: { select: { titleAr: true } },
@@ -1304,7 +1313,8 @@ async function certificatesReport(
       values: {
         number: certificate.certificateNumber,
         title: certificate.titleAr,
-        teacher: certificate.teacher.name,
+        // holderName snapshot survives PERMANENT account deletion.
+        teacher: certificate.teacher?.name ?? certificate.holderName ?? "—",
         content: certificate.program?.nameAr ?? certificate.course?.titleAr ?? "—",
         status: statusLabels[effective] ?? effective,
         issuedAt: new Intl.DateTimeFormat("ar-EG", { dateStyle: "medium", numberingSystem: "latn" }).format(certificate.issuedAt),
@@ -1521,8 +1531,10 @@ async function followUpActivityReport(
   const rows: ReportRow[] = followUps.map((followUp) => ({
     values: {
       title: followUp.titleAr,
-      teacher: followUp.teacher.name,
-      supervisor: followUp.supervisor.name,
+      // Null-safe: the teacher/supervisor accounts may have been
+      // PERMANENTLY deleted (FKs set null).
+      teacher: followUp.teacher?.name ?? "—",
+      supervisor: followUp.supervisor?.name ?? "—",
       date: new Intl.DateTimeFormat("ar-EG", { dateStyle: "medium", numberingSystem: "latn" }).format(followUp.followUpDate),
       status: statusLabels[followUp.status] ?? followUp.status,
       shared: followUp.sharedWithTeacher ? "نعم" : "لا",
