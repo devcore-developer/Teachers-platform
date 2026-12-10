@@ -16,45 +16,51 @@
 -- keep the printed identity valid after the referenced user row is
 -- gone. The UPDATE statements below backfill them from the live users
 -- table BEFORE the first deletion can ever run.
+--
+-- IDEMPOTENT FORM: every ADD uses IF NOT EXISTS, every DROP uses
+-- IF EXISTS and every ADD CONSTRAINT is guarded against
+-- duplicate_object. Safe to re-run against a database where some of
+-- these changes already landed (db push / hotfix drift); the final
+-- schema state is identical either way.
 
 -- DropForeignKey
-ALTER TABLE "training_programs" DROP CONSTRAINT "training_programs_createdById_fkey";
+ALTER TABLE "training_programs" DROP CONSTRAINT IF EXISTS "training_programs_createdById_fkey";
 
 -- DropForeignKey
-ALTER TABLE "courses" DROP CONSTRAINT "courses_createdById_fkey";
+ALTER TABLE "courses" DROP CONSTRAINT IF EXISTS "courses_createdById_fkey";
 
 -- DropForeignKey
-ALTER TABLE "attachments" DROP CONSTRAINT "attachments_uploadedById_fkey";
+ALTER TABLE "attachments" DROP CONSTRAINT IF EXISTS "attachments_uploadedById_fkey";
 
 -- DropForeignKey
-ALTER TABLE "assessments" DROP CONSTRAINT "assessments_createdById_fkey";
+ALTER TABLE "assessments" DROP CONSTRAINT IF EXISTS "assessments_createdById_fkey";
 
 -- DropForeignKey
-ALTER TABLE "assessment_attempts" DROP CONSTRAINT "assessment_attempts_userId_fkey";
+ALTER TABLE "assessment_attempts" DROP CONSTRAINT IF EXISTS "assessment_attempts_userId_fkey";
 
 -- DropForeignKey
-ALTER TABLE "assignments" DROP CONSTRAINT "assignments_createdById_fkey";
+ALTER TABLE "assignments" DROP CONSTRAINT IF EXISTS "assignments_createdById_fkey";
 
 -- DropForeignKey
-ALTER TABLE "assignment_submissions" DROP CONSTRAINT "assignment_submissions_teacherId_fkey";
+ALTER TABLE "assignment_submissions" DROP CONSTRAINT IF EXISTS "assignment_submissions_teacherId_fkey";
 
 -- DropForeignKey
-ALTER TABLE "certificates" DROP CONSTRAINT "certificates_teacherId_fkey";
+ALTER TABLE "certificates" DROP CONSTRAINT IF EXISTS "certificates_teacherId_fkey";
 
 -- DropForeignKey
-ALTER TABLE "certificates" DROP CONSTRAINT "certificates_issuedById_fkey";
+ALTER TABLE "certificates" DROP CONSTRAINT IF EXISTS "certificates_issuedById_fkey";
 
 -- DropForeignKey
-ALTER TABLE "surveys" DROP CONSTRAINT "surveys_ownerUserId_fkey";
+ALTER TABLE "surveys" DROP CONSTRAINT IF EXISTS "surveys_ownerUserId_fkey";
 
 -- DropForeignKey
-ALTER TABLE "follow_ups" DROP CONSTRAINT "follow_ups_teacherId_fkey";
+ALTER TABLE "follow_ups" DROP CONSTRAINT IF EXISTS "follow_ups_teacherId_fkey";
 
 -- DropForeignKey
-ALTER TABLE "follow_ups" DROP CONSTRAINT "follow_ups_supervisorId_fkey";
+ALTER TABLE "follow_ups" DROP CONSTRAINT IF EXISTS "follow_ups_supervisorId_fkey";
 
 -- DropForeignKey
-ALTER TABLE "follow_ups" DROP CONSTRAINT "follow_ups_createdById_fkey";
+ALTER TABLE "follow_ups" DROP CONSTRAINT IF EXISTS "follow_ups_createdById_fkey";
 
 -- AlterTable
 ALTER TABLE "training_programs" ALTER COLUMN "createdById" DROP NOT NULL;
@@ -78,8 +84,8 @@ ALTER TABLE "assignments" ALTER COLUMN "createdById" DROP NOT NULL;
 ALTER TABLE "assignment_submissions" ALTER COLUMN "teacherId" DROP NOT NULL;
 
 -- AlterTable
-ALTER TABLE "certificates" ADD COLUMN     "holderName" TEXT,
-ADD COLUMN     "issuedByName" TEXT,
+ALTER TABLE "certificates" ADD COLUMN IF NOT EXISTS "holderName" TEXT,
+ADD COLUMN IF NOT EXISTS "issuedByName" TEXT,
 ALTER COLUMN "teacherId" DROP NOT NULL,
 ALTER COLUMN "issuedById" DROP NOT NULL;
 
@@ -110,40 +116,66 @@ FROM "users" u
 WHERE c."issuedById" = u."id" AND c."issuedByName" IS NULL;
 
 -- AddForeignKey
-ALTER TABLE "training_programs" ADD CONSTRAINT "training_programs_createdById_fkey" FOREIGN KEY ("createdById") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE "training_programs" ADD CONSTRAINT "training_programs_createdById_fkey" FOREIGN KEY ("createdById") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 -- AddForeignKey
-ALTER TABLE "courses" ADD CONSTRAINT "courses_createdById_fkey" FOREIGN KEY ("createdById") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE "courses" ADD CONSTRAINT "courses_createdById_fkey" FOREIGN KEY ("createdById") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 -- AddForeignKey
-ALTER TABLE "attachments" ADD CONSTRAINT "attachments_uploadedById_fkey" FOREIGN KEY ("uploadedById") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE "attachments" ADD CONSTRAINT "attachments_uploadedById_fkey" FOREIGN KEY ("uploadedById") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 -- AddForeignKey
-ALTER TABLE "assessments" ADD CONSTRAINT "assessments_createdById_fkey" FOREIGN KEY ("createdById") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE "assessments" ADD CONSTRAINT "assessments_createdById_fkey" FOREIGN KEY ("createdById") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 -- AddForeignKey
-ALTER TABLE "assessment_attempts" ADD CONSTRAINT "assessment_attempts_userId_fkey" FOREIGN KEY ("userId") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE "assessment_attempts" ADD CONSTRAINT "assessment_attempts_userId_fkey" FOREIGN KEY ("userId") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 -- AddForeignKey
-ALTER TABLE "assignments" ADD CONSTRAINT "assignments_createdById_fkey" FOREIGN KEY ("createdById") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE "assignments" ADD CONSTRAINT "assignments_createdById_fkey" FOREIGN KEY ("createdById") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 -- AddForeignKey
-ALTER TABLE "assignment_submissions" ADD CONSTRAINT "assignment_submissions_teacherId_fkey" FOREIGN KEY ("teacherId") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE "assignment_submissions" ADD CONSTRAINT "assignment_submissions_teacherId_fkey" FOREIGN KEY ("teacherId") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 -- AddForeignKey
-ALTER TABLE "certificates" ADD CONSTRAINT "certificates_teacherId_fkey" FOREIGN KEY ("teacherId") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE "certificates" ADD CONSTRAINT "certificates_teacherId_fkey" FOREIGN KEY ("teacherId") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 -- AddForeignKey
-ALTER TABLE "certificates" ADD CONSTRAINT "certificates_issuedById_fkey" FOREIGN KEY ("issuedById") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE "certificates" ADD CONSTRAINT "certificates_issuedById_fkey" FOREIGN KEY ("issuedById") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 -- AddForeignKey
-ALTER TABLE "surveys" ADD CONSTRAINT "surveys_ownerUserId_fkey" FOREIGN KEY ("ownerUserId") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE "surveys" ADD CONSTRAINT "surveys_ownerUserId_fkey" FOREIGN KEY ("ownerUserId") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 -- AddForeignKey
-ALTER TABLE "follow_ups" ADD CONSTRAINT "follow_ups_teacherId_fkey" FOREIGN KEY ("teacherId") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE "follow_ups" ADD CONSTRAINT "follow_ups_teacherId_fkey" FOREIGN KEY ("teacherId") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 -- AddForeignKey
-ALTER TABLE "follow_ups" ADD CONSTRAINT "follow_ups_supervisorId_fkey" FOREIGN KEY ("supervisorId") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE "follow_ups" ADD CONSTRAINT "follow_ups_supervisorId_fkey" FOREIGN KEY ("supervisorId") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 -- AddForeignKey
-ALTER TABLE "follow_ups" ADD CONSTRAINT "follow_ups_createdById_fkey" FOREIGN KEY ("createdById") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+DO $$ BEGIN
+  ALTER TABLE "follow_ups" ADD CONSTRAINT "follow_ups_createdById_fkey" FOREIGN KEY ("createdById") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
