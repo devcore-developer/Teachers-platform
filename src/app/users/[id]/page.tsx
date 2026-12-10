@@ -78,12 +78,14 @@ export default async function UserDetailPage({
    * layer re-enforces everything). Same contract as the directory list:
    * SUPER_ADMIN platform-wide, SCHOOL_MANAGER within their own school,
    * the office manager never; never self, never SUPER_ADMIN rows, and
-   * the action hides on already-deleted accounts.
+   * the action hides on already-deleted accounts. Suspended accounts
+   * qualify too — the suspended-accounts management fix lets them be
+   * permanently deleted from here as well (the label switches to
+   * «حذف نهائي» on suspended rows).
    */
   const canDelete =
     !isSelf &&
     !isSuperAdminTarget &&
-    user.isActive &&
     (ctx.role === "SUPER_ADMIN" ||
       (ctx.role === "SCHOOL_MANAGER" && targetSchoolId === ctx.schoolId));
 
@@ -112,6 +114,7 @@ export default async function UserDetailPage({
                   userEmail={user.email}
                   roleLabel={roleLabel(user.role)}
                   schoolName={user.school?.nameAr ?? null}
+                  label={user.isActive ? "حذف" : "حذف نهائي"}
                 />
               )}
               <UserStatusToggle

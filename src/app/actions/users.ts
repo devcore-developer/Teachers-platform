@@ -14,7 +14,11 @@ import {
   updateOwnProfile,
   verifyUserEmailByAdmin,
 } from "@/lib/users/directory";
-import { setAccountActive, deleteUserAccount } from "@/lib/users/service";
+import {
+  deleteUserAccount,
+  restoreSuspendedAccount,
+  setAccountActive,
+} from "@/lib/users/service";
 
 /* ------------------------------------------------------------------ */
 /* Phase 4 server actions — thin wrappers. Every authorization rule     */
@@ -146,6 +150,33 @@ export async function deleteUserAccountAction(
     ok: result.ok,
     message: result.ok
       ? `تم حذف حساب ${result.data.name} نهائيًا من قاعدة البيانات وإنهاء جميع جلساته — بريده الإلكتروني متاح الآن للتسجيل من جديد بحساب جديد تمامًا`
+      : result.message,
+  };
+}
+
+/* --------------------- Suspended-account restore ------------------- */
+
+/**
+ * Restore ONE suspended account (استرجاع الحساب) from the user
+ * directory's suspended-accounts management. Thin wrapper ONLY — the
+ * entire authorization contract (SUPER_ADMIN + SCHOOL_MANAGER actor
+ * set, self-ban, SUPER_ADMIN-row protection, school fence,
+ * suspended-only precondition) and the re-activation through the
+ * EXISTING setAccountActive logic live in the service layer, so a
+ * direct call with tampered parameters cannot bypass them.
+ */
+export async function restoreSuspendedUserAction(
+  userId: string
+): Promise<UserFormState> {
+  const ctx = await requireAdminContext();
+
+  const result = await restoreSuspendedAccount(userId, ctx);
+  if (result.ok) refreshUserPaths(userId);
+
+  return {
+    ok: result.ok,
+    message: result.ok
+      ? `تم استرجاع حساب ${result.data.name} — الحساب نشط الآن ويمكن الدخول بنفس البيانات الحالية`
       : result.message,
   };
 }

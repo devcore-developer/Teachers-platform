@@ -650,6 +650,113 @@ export async function deleteUserAccount(
 }
 
 /* ------------------------------------------------------------------ */
+/* Suspended-account restore (SUPER_ADMIN + SCHOOL_MANAGER only)        */
+/* ------------------------------------------------------------------ */
+
+export type RestoreSuspendedAccountResult = AuthResult<SafeAccount>;
+
+/**
+ * Restore ONE suspended (isActive = false) account back to the normal
+ * active state — the «استرجاع الحساب» side of the suspended-accounts
+ * management contract in the user directory.
+ *
+ * REUSE — no new mechanism, no new status value, no identity change:
+ * the actual state flip is performed by the EXISTING activation logic
+ * (setAccountActive with isActive = true), which keeps the same account
+ * row, the same ID, the same profile/history and changes nothing else.
+ * A restored account signs in again under the platform's ordinary
+ * credential rules — nothing about it is re-issued or recreated.
+ *
+ * AUTHORIZATION CONTRACT (deliberately aligned with deleteUserAccount,
+ * narrower than the generic activation toggle, single source,
+ * server-side, in order):
+ *   1. Only SUPER_ADMIN and SCHOOL_MANAGER may restore — the office
+ *      manager (and every other role) is rejected HERE even though it
+ *      can use the details-page toggle; a direct server-action call
+ *      cannot widen the feature's actor set.
+ *   2. Nobody manages their own currently authenticated account —
+ *      unreachable in practice (an actor is always active), checked
+ *      anyway as defense in depth.
+ *   3. The target is loaded from the DATABASE — no client-supplied
+ *      role/school/status field exists in this signature at all.
+ *   4. SUPER_ADMIN rows are protected for everyone (platform-owner
+ *      class) — same rule as deletion.
+ *   5. SCHOOL_MANAGER may restore ONLY accounts whose schoolId equals
+ *      the actor's DB-session school — cross-school targets are
+ *      rejected (re-checked inside setAccountActive as well).
+ *   6. The target must ACTUALLY be suspended — restoring an
+ *      already-active account is a contract violation, not a silent
+ *      no-op success, so the caller gets an explicit rejection.
+ */
+export async function restoreSuspendedAccount(
+  userId: string,
+  actor: AdminContext
+): Promise<RestoreSuspendedAccountResult> {
+  // 1) Feature actor set — exactly the two administrative roles.
+  if (actor.role !== "SUPER_ADMIN" && actor.role !== "SCHOOL_MANAGER") {
+    return {
+      ok: false,
+      message: "استرجاع الحسابات الموقوفة متاح للمدير العام ومدير المنصة فقط",
+      code: "FORBIDDEN",
+    };
+  }
+
+  // 2) Nobody manages their own account through this feature.
+  if (userId === actor.id) {
+    return {
+      ok: false,
+      message: "لا يمكنك إدارة حسابك الشخصي من هنا",
+      code: "FORBIDDEN",
+    };
+  }
+
+  // 3) Target identity comes from the database — never the client.
+  const target = await db.user.findUnique({
+    where: { id: userId },
+    select: { id: true, role: true, schoolId: true, isActive: true },
+  });
+  if (!target) {
+    return { ok: false, message: "المستخدم غير موجود", code: "NOT_FOUND" };
+  }
+
+  // 4) SUPER_ADMIN rows are protected for everyone.
+  if (target.role === "SUPER_ADMIN") {
+    return {
+      ok: false,
+      message: "حسابات مدير المنصة محمية — لا يمكن إدارتها من هنا",
+      code: "FORBIDDEN",
+    };
+  }
+
+  // 5) School fence — both sides come from the DB session / DB row.
+  if (actor.role === "SCHOOL_MANAGER" && target.schoolId !== actor.schoolId) {
+    return {
+      ok: false,
+      message: "لا يمكنك إدارة حسابات خارج مدرستك — العملية مرفوضة",
+      code: "FORBIDDEN",
+    };
+  }
+
+  // 6) The action is «restore a SUSPENDED account» — an already-active
+  //    target is rejected instead of silently re-activating.
+  if (target.isActive) {
+    return {
+      ok: false,
+      message: "الحساب نشط بالفعل — لا يحتاج إلى استرجاع",
+      code: "VALIDATION_ERROR",
+    };
+  }
+
+  // 7) THE RESTORE — through the EXISTING activation logic, unchanged:
+  //    same row, same ID, isActive flipped to true only.
+  //    setAccountActive re-validates its own gates (they pass by
+  //    construction here) and performs the update WITHOUT touching
+  //    profile, history, role, school, branch, certificates or any
+  //    institutional record — and it does NOT create a new account.
+  return setAccountActive(userId, true, actor);
+}
+
+/* ------------------------------------------------------------------ */
 /* Role-scoped read helpers (supervisor / deputy boundaries)            */
 /* ------------------------------------------------------------------ */
 

@@ -25,6 +25,10 @@ import { useToast } from "@/hooks/use-toast";
 /* (SUPER_ADMIN + SCHOOL_MANAGER), self-deletion ban, SUPER_ADMIN-row   */
 /* protection and the school fence. A hidden button is convenience,     */
 /* never the security boundary.                                         */
+/*                                                                      */
+/* Suspended-accounts management: the SAME deletion is offered on       */
+/* suspended rows (isActive = false) — the service has no active-only   */
+/* restriction; suspended rows label the trigger «حذف نهائي».           */
 /* ------------------------------------------------------------------ */
 
 interface UserDeleteButtonProps {
@@ -35,6 +39,8 @@ interface UserDeleteButtonProps {
   roleLabel: string;
   /** Arabic school name of the target (null = platform-level account). */
   schoolName: string | null;
+  /** Trigger label — defaults to «حذف»; suspended rows pass «حذف نهائي». */
+  label?: string;
 }
 
 export function UserDeleteButton({
@@ -43,11 +49,14 @@ export function UserDeleteButton({
   userEmail,
   roleLabel,
   schoolName,
+  label,
 }: UserDeleteButtonProps) {
   const router = useRouter();
   const { toast } = useToast();
   const [pending, setPending] = React.useState(false);
   const [open, setOpen] = React.useState(false);
+
+  const triggerLabel = label ?? "حذف";
 
   async function handleDelete() {
     setPending(true);
@@ -71,10 +80,10 @@ export function UserDeleteButton({
           variant="ghost"
           size="sm"
           className="h-auto gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold text-destructive transition-colors hover:bg-destructive/10 hover:text-destructive"
-          aria-label={`حذف حساب ${userName}`}
+          aria-label={`${triggerLabel} لحساب ${userName}`}
         >
           <UserX className="size-3.5" aria-hidden="true" />
-          حذف
+          {triggerLabel}
         </Button>
       </AlertDialogTrigger>
       <AlertDialogContent dir="rtl">
