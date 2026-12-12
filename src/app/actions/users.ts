@@ -7,6 +7,7 @@ import { requireUser } from "@/lib/auth/session";
 import {
   assignTeacherSupervisor,
   createStaffAccount,
+  listCreatableBranches,
   removeTeacherSupervisor,
   setDeputyScope,
   setSupervisorBranches,
@@ -14,11 +15,7 @@ import {
   updateOwnProfile,
   verifyUserEmailByAdmin,
 } from "@/lib/users/directory";
-import {
-  deleteUserAccount,
-  restoreSuspendedAccount,
-  setAccountActive,
-} from "@/lib/users/service";
+import { setAccountActive, deleteUserAccount } from "@/lib/users/service";
 
 /* ------------------------------------------------------------------ */
 /* Phase 4 server actions — thin wrappers. Every authorization rule     */
@@ -83,6 +80,45 @@ export async function createStaffAccountAction(
   };
 }
 
+/* ----------------- Creation dropdown: branch options --------------- */
+
+/**
+ * Branch option shape returned to the staff-creation form. Lives at the
+ * server-action boundary (client-safe) so the form and the service stay
+ * decoupled.
+ */
+export interface SchoolBranchOption {
+  id: string;
+  nameAr: string;
+  /** True when the branch already has its one BRANCH_MANAGER. */
+  hasManager: boolean;
+  branchManagerName?: string | null;
+}
+
+export interface SchoolBranchesState {
+  ok: boolean;
+  message?: string;
+  branches?: SchoolBranchOption[];
+}
+
+/**
+ * Branch options for the staff-creation dropdown, loaded WHEN THE
+ * SELECTED SCHOOL CHANGES. SUPER_ADMIN picks the school inside the form
+ * (a runtime choice), so the options cannot be server-rendered — the
+ * form calls this action on every school change. Thin wrapper: the
+ * tenant fence (school-scoped admins are confined to their own school),
+ * the active-only filter and the manager-occupancy flag are all
+ * enforced in listCreatableBranches.
+ */
+export async function listSchoolBranchesAction(
+  schoolId: string
+): Promise<SchoolBranchesState> {
+  const ctx = await requireAdminContext();
+  const result = await listCreatableBranches(schoolId, ctx);
+  if (!result.ok) return { ok: false, message: result.message };
+  return { ok: true, branches: result.data };
+}
+
 /* ------------------------ Email confirmation ----------------------- */
 
 /**
@@ -126,6 +162,31 @@ export async function setUserActiveAction(
   };
 }
 
+/**
+ * Restore ONE suspended account — re-activate it in place (the inverse
+ * of the "إيقاف" toggle for rows a manager suspended by mistake or wants
+ * back in service). Same single service, same fences: setAccountActive
+ * re-checks the actor set, the self-ban, SUPER_ADMIN-row protection and
+ * the school fence, so a tampered call cannot widen anything.
+ * Re-activation keeps tokenVersion intact — the account signs in again
+ * with its existing credentials, no new password needed.
+ */
+export async function restoreSuspendedUserAction(
+  userId: string
+): Promise<UserFormState> {
+  const ctx = await requireAdminContext();
+
+  const result = await setAccountActive(userId, true, ctx);
+  if (result.ok) refreshUserPaths(userId);
+
+  return {
+    ok: result.ok,
+    message: result.ok
+      ? `تمت استعادة حساب ${result.data.name} — الحساب نشط من جديد ويمكنه الدخول فورًا`
+      : result.message,
+  };
+}
+
 /* ------------------------ Account deletion ------------------------- */
 
 /**
@@ -150,33 +211,6 @@ export async function deleteUserAccountAction(
     ok: result.ok,
     message: result.ok
       ? `تم حذف حساب ${result.data.name} نهائيًا من قاعدة البيانات وإنهاء جميع جلساته — بريده الإلكتروني متاح الآن للتسجيل من جديد بحساب جديد تمامًا`
-      : result.message,
-  };
-}
-
-/* --------------------- Suspended-account restore ------------------- */
-
-/**
- * Restore ONE suspended account (استرجاع الحساب) from the user
- * directory's suspended-accounts management. Thin wrapper ONLY — the
- * entire authorization contract (SUPER_ADMIN + SCHOOL_MANAGER actor
- * set, self-ban, SUPER_ADMIN-row protection, school fence,
- * suspended-only precondition) and the re-activation through the
- * EXISTING setAccountActive logic live in the service layer, so a
- * direct call with tampered parameters cannot bypass them.
- */
-export async function restoreSuspendedUserAction(
-  userId: string
-): Promise<UserFormState> {
-  const ctx = await requireAdminContext();
-
-  const result = await restoreSuspendedAccount(userId, ctx);
-  if (result.ok) refreshUserPaths(userId);
-
-  return {
-    ok: result.ok,
-    message: result.ok
-      ? `تم استرجاع حساب ${result.data.name} — الحساب نشط الآن ويمكن الدخول بنفس البيانات الحالية`
       : result.message,
   };
 }

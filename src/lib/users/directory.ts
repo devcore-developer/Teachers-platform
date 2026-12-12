@@ -500,14 +500,27 @@ export async function createStaffAccount(
         code: "RELATION_ERROR",
       };
     }
+    // One manager per branch — REJECTED explicitly. Before this check the
+    // manager slot was silently skipped (the account was created but never
+    // appeared as the branch manager), which left the operator guessing.
+    if (input.role === "BRANCH_MANAGER" && branch.branchManagerId) {
+      return {
+        ok: false,
+        message:
+          "هذا الفرع لديه مدير بالفعل — لا يمكن تعيين مدير ثانٍ؛ أدر المدير الحالي من شاشة الفروع أولًا",
+        fieldErrors: { branchId: "الفرع لديه مدير بالفعل" },
+        code: "RELATION_ERROR",
+      };
+    }
     branchId = branch.id;
   }
 
   try {
-    // Creating a BRANCH_MANAGER bound to a branch WITHOUT a manager yet
-    // fills the branch's manager slot transactionally (one manager per
-    // branch); a branch that already has a manager keeps it — the slot
-    // stays managed from the branch-management screen.
+    // The branch was pre-checked to be managerless (explicit rejection
+    // above); this conditional fill remains as the CONCURRENCY guard —
+    // two racing creations can never seat two managers because the
+    // update only lands while branchManagerId is still null (backed by
+    // the @unique constraint on Branch.branchManagerId).
     const user = await db.$transaction(async (tx) => {
       const created = await tx.user.create({
         data: {
@@ -555,6 +568,81 @@ export async function createStaffAccount(
     }
     return { ok: false, message: "حدث خطأ غير متوقع — حاول مرة أخرى" };
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* Branch options for the staff-creation dropdown                      */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The ACTIVE branch options of the TARGET school for the staff-creation
+ * form's branch dropdown (BRANCH_MANAGER requires one at creation).
+ *
+ * Tenant fence mirrors createStaffAccount: school-scoped administrators
+ * are structurally confined to their OWN school — a requested id that
+ * differs from the session school is rejected outright, so a tampered
+ * action call can never enumerate another school's branches;
+ * SUPER_ADMIN names the school explicitly and may inspect any school.
+ *
+ * Each option carries whether the branch ALREADY HAS a manager so the
+ * UI can mark it unselectable (one manager per branch) —
+ * createStaffAccount re-checks it server-side on submit, so this flag
+ * is UX only, never the enforcement point.
+ */
+export interface CreatableBranchOption {
+  id: string;
+  nameAr: string;
+  /** True when an active BRANCH_MANAGER already fills this branch's slot. */
+  hasManager: boolean;
+  /** Display name of the current manager (tooltip/marker text). */
+  branchManagerName: string | null;
+}
+
+export async function listCreatableBranches(
+  requestedSchoolId: string,
+  actor: AdminContext
+): Promise<UsersServiceResult<CreatableBranchOption[]>> {
+  const gate = adminActorError(actor);
+  if (gate) return gate;
+
+  if (!isSchoolScopedAdmin(actor)) {
+    if (!requestedSchoolId) {
+      return {
+        ok: false,
+        message: "المدرسة مطلوبة",
+        fieldErrors: { schoolId: "اختر مدرسة أولًا" },
+        code: "VALIDATION_ERROR",
+      };
+    }
+  } else if (requestedSchoolId && requestedSchoolId !== actor.schoolId) {
+    return {
+      ok: false,
+      message: "لا يمكنك عرض فروع مدرسة أخرى — نطاقك مدرستك الحالية فقط",
+      code: "FORBIDDEN",
+    };
+  }
+
+  const schoolId = isSchoolScopedAdmin(actor) ? actor.schoolId : requestedSchoolId;
+
+  const branches = await db.branch.findMany({
+    where: { schoolId, isActive: true },
+    select: {
+      id: true,
+      nameAr: true,
+      branchManager: { select: { name: true } },
+    },
+    orderBy: [{ createdAt: "asc" }],
+  });
+
+  return {
+    ok: true,
+    data: branches.map((branch) => ({
+      id: branch.id,
+      nameAr: branch.nameAr,
+      hasManager: branch.branchManager !== null,
+      branchManagerName: branch.branchManager?.name ?? null,
+    })),
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -614,7 +702,6 @@ export async function verifyUserEmailByAdmin(
   });
   return { ok: true, data: { id: target.id, name: target.name } };
 }
-
 
 /* ------------------------------------------------------------------ */
 /* Profile updates                                                      */
@@ -774,7 +861,7 @@ export async function setSupervisorBranches(
 
   const gate = adminActorError(actor);
   if (gate) return gate;
-  
+
   const supervisor = await db.user.findUnique({
     where: { id: input.supervisorId },
   });
@@ -1067,7 +1154,7 @@ export async function getSupervisorWorkspace(
     if (row.teacher && row.teacher.isActive && row.teacher.schoolId === supervisor.schoolId) {
       byId.set(row.teacher.id, {
         id: row.teacher.id,
-        name: row.teacher?.name ?? "—",
+        name: row.teacher.name,
         email: row.teacher.email,
         branchName: row.teacher.branch?.nameAr ?? null,
         source: "explicit",

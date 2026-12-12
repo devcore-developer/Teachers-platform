@@ -5,7 +5,6 @@ import { PageHeader } from "@/components/layout/page-header";
 import { DirectoryFilters } from "@/components/users/directory-filters";
 import { StaffCreateForm } from "@/components/users/staff-create-form";
 import { UserDeleteButton } from "@/components/users/user-delete-button";
-import { UserRestoreButton } from "@/components/users/user-restore-button";
 import { StatusBadge } from "@/components/platform/status-badge";
 import { EmptyState } from "@/components/platform/empty-state";
 import {
@@ -75,6 +74,28 @@ export default async function UsersPage({
         }))
       : [];
 
+  // Staff-creation dropdown: ACTIVE branches of the target school with
+  // their one-manager occupancy. SUPER_ADMIN starts EMPTY — the school
+  // is a runtime choice inside the form, so the form fetches options
+  // through listSchoolBranchesAction the moment a school is selected.
+  // The directory filter below keeps its own (wider) options unchanged.
+  const branchesForCreate =
+    ctx.role === "SUPER_ADMIN"
+      ? []
+      : effectiveSchoolId
+        ? (
+            await db.branch.findMany({
+              where: { schoolId: effectiveSchoolId, isActive: true },
+              select: { id: true, nameAr: true, branchManagerId: true },
+              orderBy: { createdAt: "asc" },
+            })
+          ).map((branch) => ({
+            id: branch.id,
+            nameAr: branch.nameAr,
+            hasManager: branch.branchManagerId !== null,
+          }))
+        : [];
+
   const roleOptions = DIRECTORY_ROLE_FILTER.map((role) => ({
     value: role,
     label: roleLabel(role),
@@ -89,36 +110,19 @@ export default async function UsersPage({
   }
 
   /**
-   * Server-side action visibility per row (presentation convenience —
-   * the REAL enforcement is deleteUserAccount / restoreSuspendedAccount
-   * in the service layer, so a tampered request can never widen this).
-   *
-   * Both suspended-accounts actions are granted to SUPER_ADMIN
-   * (platform-wide) and SCHOOL_MANAGER (the directory is already
-   * structurally forced to their own school); the office manager keeps
-   * the reversible activation toggle on the details page but never sees
-   * either action here. Self and SUPER_ADMIN rows never qualify;
-   * already-deleted rows are physically gone from the table.
-   *
-   * Suspended-accounts management (the fix): a suspended row
-   * (isActive = false) now qualifies for BOTH actions — «حذف نهائي»
-   * reuses the existing permanent-deletion service unchanged (physical
-   * delete, email released for re-registration), and «استرجاع الحساب»
-   * reuses the existing activation logic (same account, same ID, same
-   * history — isActive flipped back to true only). Active rows keep
-   * deletion only; restore never appears on them.
+   * Server-side delete-visibility per row (presentation convenience —
+   * the REAL enforcement is deleteUserAccount in the service layer, so
+   * a tampered request can never widen this). Deletion is granted to
+   * SUPER_ADMIN (platform-wide) and SCHOOL_MANAGER (the directory is
+   * already structurally forced to their own school); the office
+   * manager keeps the reversible activation toggle but never deletion.
+   * Self and SUPER_ADMIN rows never qualify; already-deleted rows hide
+   * the action.
    */
   function canDeleteRow(row: { id: string; role: string; isActive: boolean }): boolean {
     if (row.id === ctx.id) return false;
     if (row.role === "SUPER_ADMIN") return false;
-    return ctx.role === "SUPER_ADMIN" || ctx.role === "SCHOOL_MANAGER";
-  }
-
-  /** Restore applies ONLY to suspended rows — active rows need nothing. */
-  function canRestoreRow(row: { id: string; role: string; isActive: boolean }): boolean {
-    if (row.id === ctx.id) return false;
-    if (row.role === "SUPER_ADMIN") return false;
-    if (row.isActive) return false;
+    if (!row.isActive) return false;
     return ctx.role === "SUPER_ADMIN" || ctx.role === "SCHOOL_MANAGER";
   }
 
@@ -143,7 +147,7 @@ export default async function UsersPage({
               ? ctx.schoolId
               : undefined
           }
-          branches={branchOptions}
+          branches={branchesForCreate}
         />
 
         <DirectoryFilters
@@ -229,14 +233,6 @@ export default async function UsersPage({
                                   userEmail={user.email}
                                   roleLabel={roleLabel(user.role)}
                                   schoolName={user.schoolName}
-                                  label={user.isActive ? "حذف" : "حذف نهائي"}
-                                />
-                              )}
-                              {canRestoreRow(user) && (
-                                <UserRestoreButton
-                                  userId={user.id}
-                                  userName={user.name}
-                                  userEmail={user.email}
                                 />
                               )}
                             </div>
@@ -288,7 +284,6 @@ export default async function UsersPage({
                       >
                         التالية
                         <ChevronLeft className="size-3.5" aria-hidden="true" />
-                        التالية
                       </span>
                     )}
                   </div>
