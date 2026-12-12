@@ -52,9 +52,6 @@ export const STAFF_CREATABLE_ROLES = [
 
 export type StaffCreatableRole = (typeof STAFF_CREATABLE_ROLES)[number];
 
-/** Branch-scoped roles — a home branch is REQUIRED at creation. */
-export const BRANCH_REQUIRED_ROLES = ["BRANCH_MANAGER"] as const;
-
 /**
  * The per-actor creation matrix — THE single source of truth, shared by
  * the service layer (server enforcement) and the creation form (UI

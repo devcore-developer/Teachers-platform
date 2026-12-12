@@ -223,11 +223,11 @@ export interface ManaraCertificateProps {
 export function ManaraCertificate({ view, qrDataUrl }: ManaraCertificateProps) {
   const dateLabel = formatCompletionDate(view.issuedAt);
   const hoursLabel = formatTrainingHours(view.trainingHours);
-  // Signature NAME = the teacher's Branch Manager resolved server-side
-  // through the branch (view.branchManagerName — the same single rule
-  // as the printable sheet). The General Manager snapshot and the
-  // issuer name are NEVER substituted here; the printed TITLE stays
-  // «مدير المدرسة» and an unresolvable manager degrades to «—».
+  // Signature NAME = the teacher's Branch Manager ASSIGNED DIRECTLY to
+  // them (view.branchManagerName — the same single rule as the
+  // printable sheet). The General Manager snapshot and the issuer name
+  // are NEVER substituted here; the printed TITLE stays
+  // «مدير المدرسة» and an unassigned manager degrades to «—».
   const managerName = view.branchManagerName ?? "—";
   const managerTitle = "مدير المدرسة";
   const supervisorName = view.supervisorName ?? "—";

@@ -21,9 +21,8 @@ generator client {
 }
 
 datasource db {
-  provider  = "postgresql"
-  url       = env("DATABASE_URL")
-  directUrl = env("DIRECT_DATABASE_URL")
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
 }
 
 /**
@@ -224,6 +223,26 @@ model User {
   supervisedTeachers TeacherSupervisorAssignment[] @relation("TeacherSupervisionSupervisor")
 
   /**
+   * Simplified Branch Manager workflow — the Branch Manager EXPLICITLY
+   * assigned to this teacher by the IT workspace (teacher → manager,
+   * NO branch hop). Nullable: a teacher may have none yet, and the
+   * assigned manager may exist without managing any branch (branch
+   * selection is OPTIONAL at Branch Manager creation). Cross-school
+   * assignments are rejected at the service layer (an FK cannot express
+   * school equality); deleting the manager's account nulls this FK
+   * (SetNull) and keeps every teacher row intact. The certificate
+   * signatory resolves through THIS relation — never through
+   * Branch.branchManagerId. The teacher's home branch (branchId above)
+   * stays an INDEPENDENT piece of branch information.
+   */
+  branchManagerId String?
+  branchManager   User?   @relation("TeacherBranchManager", fields: [branchManagerId], references: [id], onDelete: SetNull)
+  /**
+   * Teachers explicitly assigned to this Branch Manager.
+   */
+  assignedTeachers User[] @relation("TeacherBranchManager")
+
+  /**
    * Phase 5 — training academy authorship & participation.
    */
   createdPrograms     TrainingProgram[]  @relation("ProgramCreator")
@@ -300,6 +319,7 @@ model User {
   @@index([schoolId])
   @@index([role])
   @@index([registrationLinkId])
+  @@index([branchManagerId])
   @@map("users")
 }
 
@@ -1108,25 +1128,6 @@ model RubricScore {
   @@unique([submissionId, criterionId])
   @@map("rubric_scores")
 }
-
-// ─────────────────────────────────────────────────────────────────
-// Phase 8 — Certificates & professional growth.
-// Certificates are ALWAYS school-owned (schoolId NOT NULL): a
-// certificate records that ONE teacher of THIS school satisfied the
-// completion requirements of a course/program, per the SAME rules the
-// server-side eligibility engine enforces at issuance time.
-//
-// Status model: ISSUED | REVOKED persisted. Expiration is DERIVED
-// from expiresAt (never a stored status), so a certificate can never
-// be simultaneously revoked and expired.
-//
-// Duplicate prevention: unique (teacherId, courseId) and
-// (teacherId, programId) at the DB level — one completion
-// certificate per teacher per qualifying content. Rows remain after
-// revocation (audit-first), so a revoked certificate still blocks
-// accidental re-issuance.
-// ─────────────────────────────────────────────────────────────────
-
 model Certificate {
   id       String @id @default(cuid())
   /// Owning school tenant (the ISSUING school — never null).
@@ -2027,11 +2028,11 @@ model SystemSetting {
  * lesson — the anti-cheat ledger behind sequential learning.
  * Written ONLY by the server heartbeat (reportWatchProgressAction):
  * - watchSeconds grows at most with wall-clock time (1x speed is
- * enforced server-side by capping each delta at the elapsed real
- * seconds between heartbeats + small network grace),
+ *   enforced server-side by capping each delta at the elapsed real
+ *   seconds between heartbeats + small network grace),
  * - maxPositionSeconds can never outrun watchSeconds,
  * - completion is decided by the SERVER against the course's
- * lessonCompletionThreshold — the client can never POST "done".
+ *   lessonCompletionThreshold — the client can never POST "done".
  */
 model LessonWatchState {
   id                      String   @id @default(cuid())

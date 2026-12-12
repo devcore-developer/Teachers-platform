@@ -21,15 +21,16 @@
  *     the service layer. Nothing about any school is hardcoded here;
  *     the SAME template renders every school correctly.
  *   - SCHOOL-MANAGEMENT SIGNATURE (Part 3): the printed NAME is the
- *     teacher's ACTUAL BRANCH MANAGER, resolved LIVE server-side
- *     through teacher → branch → branchManagerId (branchManagerName).
- *     The printed TITLE is «مدير المدرسة» — a document wording that is
- *     deliberately different from the signer's platform role label
- *     («مدير الفرع»). The General Manager (SCHOOL_MANAGER) is NEVER
- *     printed in this position, no other branch's manager is ever
- *     used, and when the teacher has no branch or the branch has no
+ *     teacher's ACTUAL BRANCH MANAGER — the one ASSIGNED DIRECTLY to
+ *     the teacher (users.branchManagerId), resolved LIVE server-side
+ *     (branchManagerName). The printed TITLE is «مدير المدرسة» — a
+ *     document wording that is deliberately different from the
+ *     signer's platform role label («مدير الفرع»). The General Manager
+ *     (SCHOOL_MANAGER) is NEVER printed in this position, no other
+ *     manager is ever used, and when the teacher has no assigned
  *     manager the column degrades to an honest placeholder instead of
- *     a fabricated signature.
+ *     a fabricated signature (the hint line says the manager must be
+ *     assigned from the IT assignment screen).
  *   - Supervisor signature = the teacher's CURRENT explicit supervisor
  *     (supervisorName) — unchanged supervision logic; honest
  *     placeholder when unassigned.

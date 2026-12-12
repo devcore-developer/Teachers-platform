@@ -206,14 +206,9 @@ export interface CertificateView {
   effectiveStatus: CertificateEffectiveStatus;
   issuedAt: Date;
   expiresAt: Date | null;
-  /**
-   * Nullable since PERMANENT account deletion: a historical certificate
-   * whose holder was physically deleted keeps teacherId null (FK
-   * SetNull). Consumers must handle null (e.g. skip teacher-profile
-   * links) — the record itself remains fully viewable, with the holder
-   * shown as "—".
-   */
+  /** Null after the owner account was PERMANENTLY deleted. */
   teacherId: string | null;
+  /** Live teacher name; falls back to the holderName snapshot. */
   teacherName: string;
   school: CertificateSchoolInfo;
   contentTitle: string | null;
@@ -231,15 +226,19 @@ export interface CertificateView {
   /** The teacher's branch name (live read; null while unassigned). */
   branchName: string | null;
   /**
-   * The Branch Manager resolved through the teacher's branch
-   * (teacher → branch → branchManager — live read). Null while the
-   * teacher has no branch or the branch has no manager — the sheet
-   * degrades honestly instead of showing a wrong name.
+   * The Branch Manager ASSIGNED DIRECTLY to the teacher
+   * (users.branchManagerId — live read). Null while no manager is
+   * assigned — the sheet degrades honestly instead of showing a wrong
+   * name.
    */
   branchManagerName: string | null;
   issuerName: string | null;
   issuerRoleLabel: string | null;
-  /** Signatory snapshot at issuance (school manager) — never recomputed. */
+  /** Signatory snapshot captured at ISSUANCE time — under the current
+   * rule the teacher's Branch Manager (printed title «مدير المدرسة»);
+   * legacy rows may hold the historical school-manager snapshot. Kept
+   * for audit; the sheet does NOT print it (the live validated Branch
+   * Manager resolution is the single printed rule). */
   schoolSignatoryName: string | null;
   schoolSignatoryTitle: string | null;
   revocation: { at: Date; reason: string; byName: string | null } | null;
@@ -777,14 +776,14 @@ export async function issueCertificate(
   });
 
   /* ---------------------------------------------------------------- */
-  /* Signatory snapshot — the teacher's BRANCH MANAGER (the Part 3      */
-  /* rule). Resolved through teacher → branch → Branch.branchManagerId  */
-  /* and validated by the SAME shared rule every output path uses       */
-  /* (active BRANCH_MANAGER of the teacher's own branch/school). The    */
-  /* printed title stays «مدير المدرسة». No valid Branch Manager →      */
-  /* issuance is BLOCKED with an explicit administrative message (no    */
-  /* fabricated names, NO fallback to the General Manager). Assign the  */
-  /* branch's manager from the branches screen, then re-issue.          */
+  /* Signatory resolution — the teacher's BRANCH MANAGER (Part 3).      */
+  /* Live server-side read: teacher → users.branchManagerId (the        */
+  /* DIRECT assignment), fully validated (active BM of the teacher's    */
+  /* own school). The printed title stays «مدير المدرسة». The General   */
+  /* Manager is NEVER substituted: no assigned manager means issuance   */
+  /* is BLOCKED with an explicit administrative message.                */
+  /* Captured at ISSUANCE time onto the row — historical certificates   */
+  /* never change when the manager is renamed, replaced or deleted.     */
   /* ---------------------------------------------------------------- */
   const signatory = await resolveTeacherBranchSignatory(
     teacher.id,
@@ -792,7 +791,7 @@ export async function issueCertificate(
   );
   if (!signatory) {
     return certificateFail(
-      "لا يمكن إصدار الشهادة — لا يوجد «مدير فرع» صالح للفرع المسند لهذا المعلم. عيّن مديرًا للفرع من صفحة الفروع ثم أعد الإصدار",
+      "لا يمكن إصدار الشهادة — لم يُعثر على «مدير فرع» نشط مُسند إلى المعلم مباشرة. أسند المعلم إلى مدير الفرع من صفحة إسناد تقنية المعلومات أولًا (لا يُوقَّع باسم المدير العام)",
       "RELATION_ERROR"
     );
   }
@@ -826,12 +825,13 @@ export async function issueCertificate(
             expiresAt: input.expiresAt ?? null,
             issuedById: ctx.id,
             issuerRoleLabel: ISSUER_ROLE_LABELS[ctx.role] ?? null,
+            // Historical snapshots — survive PERMANENT account deletion:
+            // signature = the teacher's Branch Manager (title «مدير
+            // المدرسة»), holder/issuer = display names at issuance time.
             schoolSignatoryName: signatory.name,
             schoolSignatoryTitle: signatory.title,
-            // Holder-name snapshot — the SAME survival guarantee auto-issue
-            // already writes (public verification stays valid after the
-            // teacher's account is PERMANENTLY deleted).
             holderName: teacher.name,
+            issuedByName: ctx.name ?? null,
             criteriaSnapshotJson: criteriaSnapshot,
           },
         });
@@ -930,18 +930,15 @@ export async function revokeCertificate(
     where: { id: input.certificateId },
     select: { teacherId: true, titleAr: true },
   });
-  if (revokedRow) {
-    // teacherId is null after PERMANENT account deletion — there is no
-    // live teacher to notify; the revocation itself and its audit event
-    // above are already committed, so the flow still completes.
-    if (revokedRow.teacherId) {
-      await notifyCertificateRevoked({
-        teacherId: revokedRow.teacherId,
-        certificateId: input.certificateId,
-        titleAr: revokedRow.titleAr,
-        reason: input.reason,
-      });
-    }
+  if (revokedRow && revokedRow.teacherId) {
+    // Skipped when the teacher account was PERMANENTLY deleted
+    // (teacherId nulled) — no notification endpoint exists then.
+    await notifyCertificateRevoked({
+      teacherId: revokedRow.teacherId,
+      certificateId: input.certificateId,
+      titleAr: revokedRow.titleAr,
+      reason: input.reason,
+    });
   }
 
   return { ok: true, data: { id: input.certificateId, status: "REVOKED" } };
@@ -1007,7 +1004,9 @@ export async function listCertificatesForManage(
         id: row.id,
         certificateNumber: row.certificateNumber,
         titleAr: row.titleAr,
-        teacherName: row.teacher?.name ?? "—",
+        // holderName snapshot keeps the row readable after the teacher's
+        // account is PERMANENTLY deleted (teacher relation is then null).
+        teacherName: row.teacher?.name ?? row.holderName ?? "—",
         contentTitle: row.course?.titleAr ?? row.program?.nameAr ?? null,
         contentType:
           row.courseId !== null
@@ -1059,7 +1058,7 @@ export async function listCertificatesForTeacher(
       id: row.id,
       certificateNumber: row.certificateNumber,
       titleAr: row.titleAr,
-      teacherName: row.teacher?.name ?? "—",
+      teacherName: row.teacher?.name ?? row.holderName ?? "—",
       contentTitle: row.course?.titleAr ?? row.program?.nameAr ?? null,
       contentType:
         row.courseId !== null
@@ -1118,7 +1117,7 @@ function parseSnapshot(raw: string | null): CertificateView["snapshot"] {
  * NO per-teacher gender — the only existing gender data is the branch
  * classification (branch.gendersCsv): a boys-only branch selects the
  * masculine form, a girls-only branch the feminine form, and a mixed
- * or unknown classification keeps the neutral «قد أنجز / أنجزت».
+ * or unknown classification keeps the neutral «قد اجتاز / اجتازت».
  */
 function completionStatementFor(
   branchGendersCsv: string | null | undefined
@@ -1140,37 +1139,37 @@ export async function getCertificateView(
         select: {
           id: true,
           name: true,
-          // Needed by the shared signatory validator (role + tenant).
-          role: true,
           schoolId: true,
+          role: true,
           // Current explicit supervisor (unique per teacher) — used by
           // the premium sheet's signature column; never a fabricated name.
           teacherSupervision: {
             include: { supervisor: { select: { id: true, name: true } } },
           },
-          // Multi-branch feature — the teacher's branch + its manager,
-          // resolved LIVE through the branch relationship (teacher →
-          // branch → branchManager). The manager projection carries
-          // role/isActive/schoolId so the SHARED validator can enforce
-          // the Part 3 rule here too (active BRANCH_MANAGER of the
-          // branch's own school) — never stored per-teacher, never
-          // client-supplied; null while unassigned/managerless.
-          // gendersCsv feeds the gender-correct completion statement.
+          // Simplified BM workflow — the Branch Manager ASSIGNED DIRECTLY
+          // to the teacher (users.branchManagerId). The manager projection
+          // carries EVERYTHING the single shared validator
+          // (validatedBranchManagerName) needs: an ACTIVE BRANCH_MANAGER
+          // of the teacher's own school — never another manager, never a
+          // cross-school manager, never the school manager. Null while
+          // unassigned (honest placeholder downstream).
+          branchManager: {
+            select: {
+              id: true,
+              name: true,
+              role: true,
+              isActive: true,
+              schoolId: true,
+            },
+          },
+          // The teacher's home branch — INDEPENDENT branch information:
+          // gendersCsv feeds the gender-correct completion statement and
+          // nameAr labels the sheet; it NEVER determines the signatory.
           branch: {
             select: {
               id: true,
-              schoolId: true,
               nameAr: true,
               gendersCsv: true,
-              branchManager: {
-                select: {
-                  id: true,
-                  name: true,
-                  role: true,
-                  isActive: true,
-                  schoolId: true,
-                },
-              },
             },
           },
         },
@@ -1239,6 +1238,18 @@ export async function getCertificateView(
         }
       : null;
 
+  // The signature NAME through the ONE shared rule (teacher → branch →
+  // Simplified BM workflow: the DIRECT assignment (users.branchManagerId,
+  // validated) — identical to issuance and to the public verification
+  // page. When the teacher's account was PERMANENTLY deleted (teacher FK
+  // nulled) or no Branch Manager is assigned, the result is an explicit
+  // null — the sheet prints an honest placeholder instead of a wrong or
+  // fabricated name.
+  const branchManagerName = validatedBranchManagerName({
+    teacher: row.teacher,
+    certificateSchoolId: row.schoolId,
+  });
+
   return {
     ok: true,
     data: {
@@ -1254,11 +1265,11 @@ export async function getCertificateView(
       effectiveStatus: effectiveStatusOf(row),
       issuedAt: row.issuedAt,
       expiresAt: row.expiresAt,
-      // Nullable after PERMANENT account deletion (FK SetNull) — the
-      // historical certificate stays fully viewable with teacherId
-      // null; UI consumers must handle null (skip teacher links).
-      teacherId: row.teacher?.id ?? null,
-      teacherName: row.teacher?.name ?? "—",
+      // Nullable: null after the owner account was PERMANENTLY deleted.
+      teacherId: row.teacherId,
+      // holderName snapshot keeps the printed recipient name valid even
+      // after the account row is physically gone.
+      teacherName: row.teacher?.name ?? row.holderName ?? "—",
       school: {
         nameAr: row.school.nameAr,
         nameEn: row.school.nameEn,
@@ -1271,35 +1282,18 @@ export async function getCertificateView(
       },
       contentTitle: row.course?.titleAr ?? row.program?.nameAr ?? null,
       // Gender-correct form chosen here (server-side) — see the helper
-      // above; the sheet never hardcodes one form. teacher is null
-      // after PERMANENT deletion → the neutral form is used.
+      // above; the sheet never hardcodes one form.
       completionStatement: completionStatementFor(
         row.teacher?.branch?.gendersCsv
       ),
       trainingHours: row.course?.estimatedHours ?? null,
       supervisorName: row.teacher?.teacherSupervision?.supervisor?.name ?? null,
-      // Multi-branch: branch name + manager resolved through the teacher's
-      // branch — shown on the sheet only when BOTH exist (never fabricated,
-      // never another branch's manager, never the school manager's name).
-      // All null after PERMANENT deletion (relation SetNull) — honest
-      // degradation, never a substitute name.
+      // Branch name = the teacher's home branch (independent info);
+      // branchManagerName = the DIRECTLY assigned Branch Manager — shown
+      // only when present (never fabricated, never the school manager).
       branchName: row.teacher?.branch?.nameAr ?? null,
-      // Part 3 rule — THE shared validator (role, activity and school
-      // fences), the same one the issuance gate and public verification
-      // use, so preview/print/PDF/verification can never diverge.
-      // Null = honestly missing (no branch / no valid manager) or the
-      // teacher row is gone after PERMANENT deletion — never a substitute.
-      branchManagerName: validatedBranchManagerName({
-        teacher: row.teacher
-          ? {
-              role: row.teacher.role,
-              schoolId: row.teacher.schoolId,
-              branch: row.teacher.branch,
-            }
-          : null,
-        certificateSchoolId: row.schoolId,
-      }),
-      issuerName: row.issuedBy?.name ?? null,
+      branchManagerName,
+      issuerName: row.issuedBy?.name ?? row.issuedByName ?? null,
       issuerRoleLabel: row.issuerRoleLabel,
       schoolSignatoryName: row.schoolSignatoryName,
       schoolSignatoryTitle: row.schoolSignatoryTitle,
@@ -1388,7 +1382,9 @@ export async function verifyCertificate(
       certificate: {
         certificateNumber: row.certificateNumber,
         titleAr: row.titleAr,
-        teacherName: row.teacher?.name ?? "—",
+        // holderName snapshot keeps verification valid after PERMANENT
+        // account deletion (the teacher relation is then null).
+        teacherName: row.teacher?.name ?? row.holderName ?? "—",
         schoolName: row.school.nameAr,
         contentTitle: row.course?.titleAr ?? row.program?.nameAr ?? null,
         issuedAt: row.issuedAt,
@@ -1549,4 +1545,4 @@ async function countEligibleAwaiting(schoolId: string): Promise<number> {
     if (allPassed) awaiting += 1;
   }
   return awaiting;
-}
+}  

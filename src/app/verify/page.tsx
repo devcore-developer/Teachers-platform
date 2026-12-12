@@ -69,10 +69,10 @@ async function lookup(query: string): Promise<VerifiedCertificate | null> {
   });
   if (!row) return null;
 
-  // Signature = the teacher's Branch Manager through the SAME single
-  // rule used by the printed sheet and the issuance gate (validated:
-  // active BRANCH_MANAGER of the teacher's own branch/school, title
-  // «مدير المدرسة»). The General Manager snapshot is NEVER printed
+  // Signature = the teacher's DIRECTLY assigned Branch Manager through
+  // the SAME single rule used by the printed sheet and the issuance
+  // gate (validated: active BRANCH_MANAGER of the teacher's own school,
+  // title «مدير المدرسة»). The General Manager snapshot is NEVER printed
   // here as a substitute; when the teacher's account was PERMANENTLY
   // deleted (teacherId nulled) or no valid Branch Manager exists, the
   // signature stays explicitly null and the card degrades honestly.

@@ -10,6 +10,7 @@ import {
 import {
   assignItTeacher,
   issueItRecoveryLink,
+  removeItTeacherBranchManager,
   removeItTeacherSupervisor,
 } from "@/lib/it/service";
 
@@ -27,11 +28,11 @@ export interface ItActionState {
   /** Recovery only — honest delivery flag + masked address. */
   emailSent?: boolean;
   maskedEmail?: string;
-  /** Assignment only — ids of the affected pair + the resolved manager. */
+  /** Assignment only — ids of the affected pair + the assigned manager. */
   teacherId?: string;
   supervisorId?: string;
-  branchId?: string;
-  branchManagerName?: string | null;
+  branchManagerId?: string;
+  branchManagerName?: string;
 }
 
 async function actor(): Promise<ItCoordinatorContext> {
@@ -53,8 +54,8 @@ export async function assignItTeacherAction(
 
   const result = await assignItTeacher(ctx, {
     teacherId: String(formData.get("teacherId") ?? ""),
-    branchId: String(formData.get("branchId") ?? ""),
     supervisorId: String(formData.get("supervisorId") ?? ""),
+    branchManagerId: String(formData.get("branchManagerId") ?? ""),
   });
 
   if (!result.ok) {
@@ -65,13 +66,34 @@ export async function assignItTeacherAction(
 
   return {
     ok: true,
-    message: result.data.branchManagerName
-      ? `تم إسناد المعلم إلى الفرع والمشرف التربوي بنجاح — مدير فرعه: ${result.data.branchManagerName}`
-      : "تم إسناد المعلم إلى الفرع والمشرف التربوي بنجاح — الفرع الحالي بدون مدير معين بعد",
+    message: `تم إسناد المعلم إلى المشرف التربوي ومدير الفرع بنجاح — مديره المباشر: ${result.data.branchManagerName}`,
     teacherId: result.data.teacherId,
     supervisorId: result.data.supervisorId,
-    branchId: result.data.branchId,
+    branchManagerId: result.data.branchManagerId,
     branchManagerName: result.data.branchManagerName,
+  };
+}
+
+export async function removeItTeacherBranchManagerAction(
+  _prevState: ItActionState | null,
+  formData: FormData
+): Promise<ItActionState> {
+  const ctx = await actor();
+
+  const result = await removeItTeacherBranchManager(ctx, {
+    teacherId: String(formData.get("teacherId") ?? ""),
+  });
+
+  if (!result.ok) {
+    return { ok: false, message: result.message, code: result.code };
+  }
+
+  revalidatePath("/it/assignments");
+
+  return {
+    ok: true,
+    message: "تمت إزالة إسناد مدير الفرع — سيعرض التوقيع الرسمي للشهادات حالة النقص بوضوح حتى يُسند مدير من جديد",
+    teacherId: result.data.teacherId,
   };
 }
 

@@ -237,13 +237,13 @@ export default async function CertificateViewPage({
               </dd>
             </div>
             {/* Part 3 — the school-management signature printed on the
-                sheet is the teacher's ACTUAL Branch Manager, resolved
-                server-side through the branch relationship (never the
-                General Manager, never another branch's manager). */}
+                sheet is the teacher's ACTUAL Branch Manager — the one
+                assigned DIRECTLY to the teacher (never the General
+                Manager, never any other manager). */}
             <div className="flex justify-between gap-4">
               <dt className="text-slate-500">إمضاء إدارة المدرسة (مدير الفرع)</dt>
               <dd className="font-medium text-slate-700">
-                {view.branchManagerName ?? "غير محدد — لم يُسند مدير للفرع"}
+                {view.branchManagerName ?? "غير محدد — لم يُسند مدير فرع للمعلم"}
               </dd>
             </div>
             {view.revocation ? (

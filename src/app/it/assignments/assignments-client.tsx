@@ -16,10 +16,11 @@ import {
 
 import {
   assignItTeacherAction,
+  removeItTeacherBranchManagerAction,
   removeItTeacherSupervisorAction,
   type ItActionState,
 } from "@/app/actions/it";
-import type { ItWorkspaceData, ItTeacherRow } from "@/lib/it/service";
+import type { ItWorkspaceData, ItTeacherRow, ItSupervisorOption } from "@/lib/it/service";
 import { StatusBadge } from "@/components/platform/status-badge";
 
 const formatDate = (d: Date | null | undefined) =>
@@ -32,6 +33,8 @@ const formatDate = (d: Date | null | undefined) =>
 /* Filters submit as GET params (works without JS); every assign /      */
 /* transfer / remove posts to the server action, which re-checks the    */
 /* tenant scope and roles server-side and revalidates this path.        */
+/* The assignment is DIRECT: Educational Supervisor + Branch Manager —  */
+/* NO branch selection anywhere in the form.                            */
 /* ------------------------------------------------------------------ */
 
 function FilterBar({
@@ -70,7 +73,7 @@ function FilterBar({
           htmlFor="it-branch"
           className="mb-1 block text-xs font-semibold text-muted-foreground"
         >
-          الفرع
+          الفرع (معلومة مستقلة — للتصفية فقط)
         </label>
         <select
           id="it-branch"
@@ -100,7 +103,7 @@ function FilterBar({
           defaultValue={initial.status}
           className="h-10 w-full rounded-xl border border-input bg-background px-3 text-sm outline-none focus-visible:border-ring"
         >
-          <option value="AWAITING">بانتظار الإسناد (فرع أو مدير الفرع أو مشرف)</option>
+          <option value="AWAITING">بانتظار الإسناد (مشرف أو مدير فرع)</option>
           <option value="UNASSIGNED">بدون مشرف</option>
           <option value="ASSIGNED">مُسنَدون لمشرف</option>
           <option value="ALL">الكل</option>
@@ -150,124 +153,141 @@ function SubmitButton({
   );
 }
 
+/**
+ * The two-part assignment cell: Educational Supervisor + Branch Manager
+ * selected TOGETHER and saved in one confirmed server action — the
+ * assignment is DIRECT (users.branchManagerId), so there is NO branch
+ * select here at all: the teacher's home branch stays an independent
+ * fact and never gates this form. The two dropdowns list the school's
+ * active supervisors and active Branch Managers (server-validated on
+ * save — this UI is convenience, never the security boundary).
+ */
 function AssignCell({
   teacherId,
-  currentBranchId,
   currentSupervisorId,
-  branches,
+  currentBranchManagerId,
   supervisors,
+  branchManagers,
 }: {
   teacherId: string;
-  currentBranchId: string | null;
   currentSupervisorId: string | null;
-  branches: { id: string; nameAr: string }[];
-  supervisors: { id: string; name: string; branchIds: string[] }[];
+  currentBranchManagerId: string | null;
+  supervisors: ItSupervisorOption[];
+  branchManagers: { id: string; name: string }[];
 }) {
   const router = useRouter();
   const [assignState, assignAction] = React.useActionState<
     ItActionState | null,
     FormData
   >(assignItTeacherAction, null);
-  const [removeState, removeAction] = React.useActionState<
+  const [removeSupervisorState, removeSupervisorAction] = React.useActionState<
     ItActionState | null,
     FormData
   >(removeItTeacherSupervisorAction, null);
-
-  // The branch choice drives the supervisor-coverage hints below — the
-  // server re-validates eligibility (role, school, coverage) on save
-  // anyway, so these groups are guidance, never a security boundary.
-  const [branchId, setBranchId] = React.useState(currentBranchId ?? "");
+  const [removeManagerState, removeManagerAction] = React.useActionState<
+    ItActionState | null,
+    FormData
+  >(removeItTeacherBranchManagerAction, null);
 
   React.useEffect(() => {
-    if (assignState?.ok || removeState?.ok) router.refresh();
-  }, [assignState?.ok, removeState?.ok, router]);
+    if (
+      assignState?.ok ||
+      removeSupervisorState?.ok ||
+      removeManagerState?.ok
+    ) {
+      router.refresh();
+    }
+  }, [
+    assignState?.ok,
+    removeSupervisorState?.ok,
+    removeManagerState?.ok,
+    router,
+  ]);
 
   const feedback = assignState && !assignState.ok
     ? { ok: false, message: assignState.message }
     : assignState?.ok
       ? { ok: true, message: assignState.message }
-      : removeState && !removeState.ok
-        ? { ok: false, message: removeState.message }
-        : removeState?.ok
-          ? { ok: true, message: removeState.message }
-          : null;
-
-  // branchIds empty = eligible across the whole school; otherwise the
-  // supervisor must cover the selected branch.
-  const eligibleSupervisors = supervisors.filter(
-    (s) => s.branchIds.length === 0 || s.branchIds.includes(branchId)
-  );
-  const otherSupervisors = supervisors.filter(
-    (s) => !eligibleSupervisors.includes(s)
-  );
+      : removeSupervisorState && !removeSupervisorState.ok
+        ? { ok: false, message: removeSupervisorState.message }
+        : removeSupervisorState?.ok
+          ? { ok: true, message: removeSupervisorState.message }
+          : removeManagerState && !removeManagerState.ok
+            ? { ok: false, message: removeManagerState.message }
+            : removeManagerState?.ok
+              ? { ok: true, message: removeManagerState.message }
+              : null;
 
   return (
-    <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center">
+    <div className="flex flex-col items-stretch gap-2">
       <form action={assignAction} className="flex flex-wrap items-center gap-2">
         <input type="hidden" name="teacherId" value={teacherId} />
-        <select
-          name="branchId"
-          defaultValue={currentBranchId ?? ""}
-          required
-          onChange={(event) => setBranchId(event.target.value)}
-          className="h-9 w-44 rounded-lg border border-input bg-background px-2 text-xs outline-none focus-visible:border-ring"
-          aria-label="الفرع"
-        >
-          <option value="" disabled>
-            اختر الفرع…
-          </option>
-          {branches.map((b) => (
-            <option key={b.id} value={b.id}>
-              {b.nameAr}
-            </option>
-          ))}
-        </select>
         <select
           name="supervisorId"
           defaultValue={currentSupervisorId ?? ""}
           required
-          className="h-9 w-52 rounded-lg border border-input bg-background px-2 text-xs outline-none focus-visible:border-ring"
+          className="h-9 w-48 rounded-lg border border-input bg-background px-2 text-xs outline-none focus-visible:border-ring"
           aria-label="المشرف التربوي"
         >
           <option value="" disabled>
-            اختر المشرف التربوي…
+            {supervisors.length === 0
+              ? "لا يوجد مشرفون نشطون"
+              : "اختر المشرف التربوي…"}
           </option>
-          {eligibleSupervisors.length > 0 && (
-            <optgroup label="مشرفون مشمولون للفرع المختار">
-              {eligibleSupervisors.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </optgroup>
-          )}
-          {otherSupervisors.length > 0 && (
-            <optgroup label="بقية المشرفين — يعيد الخادم تقييم الأهلية">
-              {otherSupervisors.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </optgroup>
-          )}
+          {supervisors.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.name}
+            </option>
+          ))}
+        </select>
+        <select
+          name="branchManagerId"
+          defaultValue={currentBranchManagerId ?? ""}
+          required
+          className="h-9 w-48 rounded-lg border border-input bg-background px-2 text-xs outline-none focus-visible:border-ring"
+          aria-label="مدير الفرع"
+        >
+          <option value="" disabled>
+            {branchManagers.length === 0
+              ? "لا يوجد مديرو فروع — أنشئ حسابًا أولًا"
+              : "اختر مدير الفرع…"}
+          </option>
+          {branchManagers.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.name}
+            </option>
+          ))}
         </select>
         <SubmitButton
-          label={currentSupervisorId ? "نقل الإسناد" : "إسناد"}
+          label={currentSupervisorId || currentBranchManagerId ? "تحديث الإسناد" : "إسناد كامل"}
           pendingLabel="جارٍ التنفيذ…"
           icon={<UserCheck className="size-3.5" aria-hidden="true" />}
         />
       </form>
-      {currentSupervisorId && (
-        <form action={removeAction}>
-          <input type="hidden" name="teacherId" value={teacherId} />
-          <SubmitButton
-            label="إزالة الإسناد"
-            pendingLabel="جارٍ…"
-            variant="ghost"
-            icon={<UserMinus className="size-3.5" aria-hidden="true" />}
-          />
-        </form>
-      )}
+      <div className="flex flex-wrap gap-2">
+        {currentSupervisorId && (
+          <form action={removeSupervisorAction}>
+            <input type="hidden" name="teacherId" value={teacherId} />
+            <SubmitButton
+              label="إزالة إسناد المشرف"
+              pendingLabel="جارٍ…"
+              variant="ghost"
+              icon={<UserMinus className="size-3.5" aria-hidden="true" />}
+            />
+          </form>
+        )}
+        {currentBranchManagerId && (
+          <form action={removeManagerAction}>
+            <input type="hidden" name="teacherId" value={teacherId} />
+            <SubmitButton
+              label="إزالة إسناد مدير الفرع"
+              pendingLabel="جارٍ…"
+              variant="ghost"
+              icon={<UserMinus className="size-3.5" aria-hidden="true" />}
+            />
+          </form>
+        )}
+      </div>
       {feedback && (
         <p
           role="status"
@@ -321,7 +341,7 @@ export function AssignmentsClient({
         <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/50 px-4 py-2.5">
           <p className="text-sm font-bold">
             {initial.status === "AWAITING"
-              ? "بانتظار الإسناد (فرع أو مدير الفرع أو مشرف): "
+              ? "بانتظار الإسناد (مشرف أو مدير فرع): "
               : initial.status === "UNASSIGNED"
                 ? "بدون مشرف: "
                 : initial.status === "ASSIGNED"
@@ -347,13 +367,13 @@ export function AssignmentsClient({
               <thead>
                 <tr className="border-b text-xs text-muted-foreground">
                   <th className="px-4 py-2.5 text-start font-semibold">المعلم</th>
-                  <th className="px-4 py-2.5 text-start font-semibold">الفرع ومديره</th>
+                  <th className="px-4 py-2.5 text-start font-semibold">مدير الفرع المباشر</th>
                   <th className="px-4 py-2.5 text-start font-semibold">الحالة</th>
-                  <th className="px-4 py-2.5 text-start font-semibold">الإسناد (الفرع + المشرف)</th>
+                  <th className="px-4 py-2.5 text-start font-semibold">الإسناد (المشرف + مدير الفرع)</th>
                 </tr>
               </thead>
               <tbody>
-                {data.rows.map((teacher) => (
+                {data.rows.map((teacher: ItTeacherRow) => (
                   <tr key={teacher.id} className="border-b last:border-0">
                     <td className="px-4 py-3">
                       <p className="font-bold">{teacher.name}</p>
@@ -367,23 +387,25 @@ export function AssignmentsClient({
                       )}
                     </td>
                     <td className="px-4 py-3 text-xs">
-                      {teacher.branchName ? (
-                        <>
-                          <p className="font-bold text-foreground">{teacher.branchName}</p>
-                          <p className="mt-0.5 text-muted-foreground">
-                            مدير الفرع:{" "}
-                            {teacher.branchManagerName ? (
-                              <span className="font-semibold text-foreground">
-                                {teacher.branchManagerName}
-                              </span>
-                            ) : (
-                              "لم يُعيَّن بعد"
-                            )}
-                          </p>
-                        </>
-                      ) : (
-                        <span className="font-semibold text-warning">لم يُسند لفرع بعد</span>
-                      )}
+                      <p className="font-bold text-foreground">
+                        {teacher.branchManager ? (
+                          teacher.branchManager.name
+                        ) : (
+                          <span className="font-semibold text-warning">
+                            لم يُسند لمدير فرع بعد
+                          </span>
+                        )}
+                      </p>
+                      <p className="mt-0.5 text-muted-foreground">
+                        الفرع (مستقل):{" "}
+                        {teacher.branchName ? (
+                          <span className="font-semibold text-foreground">
+                            {teacher.branchName}
+                          </span>
+                        ) : (
+                          "غير محدد"
+                        )}
+                      </p>
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex flex-wrap gap-1.5">
@@ -393,31 +415,24 @@ export function AssignmentsClient({
                         <StatusBadge tone={teacher.isVerified ? "success" : "warning"}>
                           {teacher.isVerified ? "بريد موثّق" : "بانتظار التوثيق"}
                         </StatusBadge>
-                        {/* Granular assignment status — computed server-side
-                            from the REAL relations (branch / branch manager /
-                            supervisor); never a merged stale flag. */}
-                        <StatusBadge
-                          tone={
-                            teacher.assignmentStatus === "COMPLETE"
-                              ? "success"
-                              : "warning"
-                          }
-                        >
-                          {teacher.assignmentStatusLabel}
-                        </StatusBadge>
+                        {teacher.assignmentComplete ? (
+                          <StatusBadge tone="success">إسناد كامل</StatusBadge>
+                        ) : (
+                          <StatusBadge tone="warning">بانتظار الإسناد</StatusBadge>
+                        )}
                       </div>
                     </td>
                     <td className="px-4 py-3">
                       <AssignCell
                         teacherId={teacher.id}
-                        currentBranchId={teacher.branchId}
                         currentSupervisorId={teacher.supervisor?.id ?? null}
-                        branches={data.branches}
+                        currentBranchManagerId={teacher.branchManager?.id ?? null}
                         supervisors={data.supervisors}
+                        branchManagers={data.branchManagers}
                       />
                       {teacher.supervisor && (
                         <p className="mt-1.5 text-xs text-muted-foreground">
-                          الحالي:{" "}
+                          المشرف الحالي:{" "}
                           <span className="font-bold text-foreground">
                             {teacher.supervisor.name}
                           </span>
@@ -468,7 +483,9 @@ export function AssignmentsClient({
 
       <p className="text-xs leading-relaxed text-muted-foreground">
         ملاحظة: الإسناد يمنح المشرف وصولًا لمعلمي مدرستك وفق قواعد النطاق
-        الحالية — الإسناد لا يغيّر بيانات المعلم ولا حالة توثيق بريده.
+        الحالية، ويُسند مدير الفرع مباشرة للمعلم (يظهر توقيعه على شهاداته
+        بعنوان «مدير المدرسة») — الإسناد لا يغيّر فرع المعلم ولا بياناته
+        ولا حالة توثيق بريده.
       </p>
     </div>
   );

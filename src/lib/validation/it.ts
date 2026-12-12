@@ -19,8 +19,9 @@ export const IT_PAGE_SIZE = 12;
 
 /**
  * Assignment-status filter for the IT teacher list. "AWAITING" is the
- * actionable queue: teachers missing a branch OR an Educational
- * Supervisor assignment (the two-part assignment this workspace owns).
+ * actionable queue: teachers missing an Educational Supervisor OR a
+ * Branch Manager assignment (the two-part assignment this workspace
+ * owns — no branch selection anywhere in it).
  */
 export const IT_ASSIGNMENT_STATUS_FILTER = [
   "ALL",
@@ -59,16 +60,20 @@ export type ItTeacherQuery = z.infer<typeof itTeacherQuerySchema>;
 
 /**
  * Assign (or transfer) a teacher to BOTH organizational anchors in one
- * confirmed action: a branch AND an Educational Supervisor. Same shape
+ * confirmed action: an Educational Supervisor AND a Branch Manager —
+ * assigned DIRECTLY. The coordinator NEVER picks a branch in this
+ * workflow: the teacher's home branch (users.branchId) stays an
+ * independent piece of information and the Branch Manager binding
+ * lives on its own relation (users.branchManagerId). Same shape
  * conventions as the admin directory schemas — every id re-validated
  * against the coordinator's own school server-side.
  */
 export const itAssignTeacherSchema = z.object({
   teacherId: z.string().trim().min(1, "معرّف المعلم مطلوب"),
-  /** Target branch — MUST belong to the teacher's (coordinator's) school. */
-  branchId: z.string().trim().min(1, "اختر الفرع المطلوب"),
-  /** Target Educational Supervisor — MUST belong to the same school. */
-  supervisorId: z.string().trim().min(1, "معرّف المشرف مطلوب"),
+  /** Target Educational Supervisor — active, same school (server-checked). */
+  supervisorId: z.string().trim().min(1, "اختر المشرف التربوي المطلوب"),
+  /** Target Branch Manager — active BRANCH_MANAGER, same school. */
+  branchManagerId: z.string().trim().min(1, "اختر مدير الفرع المطلوب"),
 });
 
 /** Remove a teacher's current supervisor. */

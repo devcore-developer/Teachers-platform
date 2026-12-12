@@ -181,12 +181,12 @@ export async function issueCourseCompletionCertificate(
     }
 
     // Signatory — the teacher's BRANCH MANAGER, resolved live through
-    // the assigned branch (teacher → branch → branchManagerId) and
+    // the DIRECT assignment (teacher → users.branchManagerId) and
     // validated by the single shared rule (active BRANCH_MANAGER of the
     // teacher's own school). Printed title stays «مدير المدرسة». No
     // fallback to the General Manager, no fabrication: without a valid
-    // Branch Manager the auto-issuance stays pending (SIGNATORY_MISSING)
-    // and completes the moment the branch manager is assigned.
+    // assignment the auto-issuance stays pending (SIGNATORY_MISSING)
+    // and completes the moment a manager is assigned to the teacher.
     const signatory = await resolveTeacherBranchSignatory(
       teacher.id,
       teacher.schoolId

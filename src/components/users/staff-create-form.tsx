@@ -73,11 +73,12 @@ export function StaffCreateForm({
     createStaffAccountAction,
     null
   );
-  // The role select is controlled so the branch field can react: a
-  // BRANCH_MANAGER account MUST be bound to a branch (server-enforced;
+  // The role select is controlled so the branch field can react: for a
+  // BRANCH_MANAGER account the branch is OPTIONAL (server-enforced;
+
   // this hint keeps the form honest client-side too).
   const [selectedRole, setSelectedRole] = React.useState<string>("");
-  const branchRequired = selectedRole === "BRANCH_MANAGER";
+  const isBranchManager = selectedRole === "BRANCH_MANAGER";
   // School selection drives the branch options (SUPER_ADMIN): selecting
   // a school fetches its ACTIVE branches and clears any stale branch pick.
   const [selectedSchoolId, setSelectedSchoolId] = React.useState(schoolId ?? "");
@@ -237,15 +238,11 @@ export function StaffCreateForm({
           <div className="space-y-1.5">
             <Label htmlFor="staff-branch">
               الفرع
-              {branchRequired ? (
-                <span className="ms-1 text-xs font-bold text-destructive">
-                  (مطلوب لمدير الفرع)
-                </span>
-              ) : (
-                <span className="ms-1 text-xs font-normal text-muted-foreground">
-                  (اختياري)
-                </span>
-              )}
+              <span className="ms-1 text-xs font-normal text-muted-foreground">
+                {isBranchManager
+                  ? "(اختياري لمدير الفرع — يمكن إنشاء الحساب بدون فرع)"
+                  : "(اختياري)"}
+              </span>
             </Label>
             {branchesLoading ? (
               <Input id="staff-branch" value="جارٍ تحميل فروع المدرسة…" disabled />
@@ -258,12 +255,11 @@ export function StaffCreateForm({
             ) : branchOptions.length > 0 ? (
               <Select
                 name="branchId"
-                required={branchRequired}
                 value={selectedBranchId}
                 onValueChange={setSelectedBranchId}
               >
                 <SelectTrigger id="staff-branch" className="w-full">
-                  <SelectValue placeholder={branchRequired ? "اختر الفرع" : "بدون فرع"} />
+                  <SelectValue placeholder={isBranchManager ? "بدون فرع — اختياري" : "بدون فرع"} />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="none">بدون فرع</SelectItem>
@@ -290,12 +286,12 @@ export function StaffCreateForm({
                 disabled
               />
             )}
-            {branchRequired &&
+            {isBranchManager &&
               !branchesLoading &&
               !branchesError &&
               branchOptions.length === 0 && (
-                <p className="text-xs font-semibold text-destructive">
-                  حساب مدير الفرع يتطلب فرعًا — أنشئ فرعًا أولًا من إدارة المدارس
+                <p className="text-xs font-normal text-muted-foreground">
+                  لا توجد فروع نشطة — سيُنشأ حساب مدير الفرع بدون فرع، ويمكن إسناد المعلمين إليه مباشرة من صفحة إسناد تقنية المعلومات
                 </p>
               )}
             {branchesError && (

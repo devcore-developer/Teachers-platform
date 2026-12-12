@@ -14,7 +14,6 @@ import { db } from "@/lib/db";
 import { formatDateLabel } from "@/lib/schools/dto";
 import {
   adminProfileUpdateSchema,
-  BRANCH_REQUIRED_ROLES,
   CREATABLE_ROLES_BY_ACTOR,
   deputyScopeSchema,
   directoryQuerySchema,
@@ -477,18 +476,12 @@ export async function createStaffAccount(
     }
   }
 
-  // Branch-scoped roles: BRANCH_MANAGER MUST be bound to a branch of the
-  // target school at creation (role semantics — enforced server-side).
-  const branchRequired = (BRANCH_REQUIRED_ROLES as readonly string[]).includes(input.role);
-  if (branchRequired && !input.branchId) {
-    return {
-      ok: false,
-      message: "حساب مدير الفرع يجب أن يكون مرتبطًا بفرع — اختر الفرع",
-      fieldErrors: { branchId: "اختر فرعًا لحساب مدير الفرع" },
-      code: "VALIDATION_ERROR",
-    };
-  }
-
+  // Simplified Branch Manager workflow: selecting a branch at creation is
+  // OPTIONAL — a BRANCH_MANAGER may be provisioned WITHOUT any branch
+  // (managedBranch stays null) and the school's branch managers can then
+  // be assigned to teachers directly from the IT workspace. When a branch
+  // IS selected below it is fully re-validated: same school, active, and
+  // still managerless (one manager per branch is preserved).
   let branchId: string | null = null;
   if (input.branchId) {
     const branch = await db.branch.findUnique({ where: { id: input.branchId } });
@@ -576,7 +569,8 @@ export async function createStaffAccount(
 
 /**
  * The ACTIVE branch options of the TARGET school for the staff-creation
- * form's branch dropdown (BRANCH_MANAGER requires one at creation).
+ * form's branch dropdown (OPTIONAL for BRANCH_MANAGER — a manager may be
+ * created without a branch; options only appear when branches exist).
  *
  * Tenant fence mirrors createStaffAccount: school-scoped administrators
  * are structurally confined to their OWN school — a requested id that
@@ -834,7 +828,6 @@ export async function updateOwnProfile(
   });
   return { ok: true, data: { id: updated.id, name: updated.name } };
 }
-
 /* ------------------------------------------------------------------ */
 /* Supervisor scope & teacher assignments                               */
 /* ------------------------------------------------------------------ */
