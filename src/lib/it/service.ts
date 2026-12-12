@@ -1,6 +1,13 @@
 import { db } from "@/lib/db";
 
 import type { ItCoordinatorContext } from "@/lib/auth/dev-admin";
+import {
+  computeTeacherAssignmentStatus,
+  TEACHER_ASSIGNMENT_STATUS_LABELS,
+  type TeacherAssignmentStatus,
+  type TeacherAssignmentStatusResult,
+} from "@/lib/assignments/status";
+import { validatedBranchManagerName } from "@/lib/certificates/signatory";
 import { supervisorEligibleForBranch } from "@/lib/branches/service";
 import { issuePasswordResetToken } from "@/lib/auth/one-time-tokens";
 import {
@@ -69,7 +76,18 @@ export interface ItTeacherRow {
    * teacher; null while the branch is unassigned or managerless.
    */
   branchManagerName: string | null;
-  /** True when BOTH organizational anchors are set (branch + supervisor). */
+  /**
+   * Granular assignment status — computed server-side from the REAL
+   * relations via the shared model (src/lib/assignments/status.ts):
+   * COMPLETE | NO_BRANCH | NO_BRANCH_MANAGER | NO_SUPERVISOR.
+   */
+  assignmentStatus: TeacherAssignmentStatus;
+  /** Arabic label resolved server-side — clients never import the model. */
+  assignmentStatusLabel: string;
+  /**
+   * Compatibility flag (true only when the granular status is COMPLETE).
+   * The granular status is the source of truth.
+   */
   assignmentComplete: boolean;
 }
 
@@ -99,8 +117,10 @@ export interface ItDashboardStats {
   assignedActive: number;
   unassignedActive: number;
   recoveryLinks24h: number;
-  /** Teachers missing a branch OR an Educational Supervisor assignment. */
+  /** Active teachers missing ANY anchor: branch, branch manager, supervisor. */
   awaitingAssignment: number;
+  /** Active teachers whose ASSIGNED branch has no valid Branch Manager. */
+  teachersWithoutBranchManager: number;
 }
 
 /* ------------------------------------------------------------------ */
@@ -168,7 +188,20 @@ export async function listItWorkspace(
           where: { schoolId: ctx.schoolId, role: "TEACHER" },
           include: {
             branch: {
-              select: { id: true, nameAr: true, branchManager: { select: { name: true } } },
+              select: {
+                id: true,
+                schoolId: true,
+                nameAr: true,
+                branchManager: {
+                  select: {
+                    id: true,
+                    name: true,
+                    role: true,
+                    isActive: true,
+                    schoolId: true,
+                  },
+                },
+              },
             },
             teacherSupervision: {
               include: {
@@ -183,7 +216,20 @@ export async function listItWorkspace(
           where,
           include: {
             branch: {
-              select: { id: true, nameAr: true, branchManager: { select: { name: true } } },
+              select: {
+                id: true,
+                schoolId: true,
+                nameAr: true,
+                branchManager: {
+                  select: {
+                    id: true,
+                    name: true,
+                    role: true,
+                    isActive: true,
+                    schoolId: true,
+                  },
+                },
+              },
             },
             teacherSupervision: {
               include: {
@@ -216,8 +262,30 @@ export async function listItWorkspace(
     }),
   ]);
 
+  /**
+   * THE status verdict per teacher — one shared model over the real
+   * relations (branch / validated manager / supervisor), identical to
+   * what the certificates and dashboards see.
+   */
+  const assignmentStatusOf = (
+    teacher: (typeof teachers)[number]
+  ): TeacherAssignmentStatusResult =>
+    computeTeacherAssignmentStatus({
+      branchId: teacher.branchId,
+      teacherRole: teacher.role,
+      teacherSchoolId: teacher.schoolId,
+      branch: teacher.branch
+        ? {
+            id: teacher.branch.id,
+            schoolId: teacher.branch.schoolId,
+            branchManager: teacher.branch.branchManager,
+          }
+        : null,
+      hasSupervisor: teacher.teacherSupervision !== null,
+    });
+
   const awaitingFilter = (teacher: (typeof teachers)[number]): boolean =>
-    !teacher.branchId || teacher.teacherSupervision === null;
+    assignmentStatusOf(teacher).status !== "COMPLETE";
 
   const filtered = fetchAll ? teachers.filter(awaitingFilter) : teachers;
   const total = fetchAll ? filtered.length : totalRaw;
@@ -234,7 +302,21 @@ export async function listItWorkspace(
         where: {
           schoolId: ctx.schoolId,
           role: "TEACHER",
-          OR: [{ branchId: null }, { teacherSupervision: { is: null } }],
+          // Missing ANY anchor — including a branch whose manager row is
+          // missing, re-roled or deactivated (same rule as the validator).
+          OR: [
+            { branchId: null },
+            {
+              branch: {
+                OR: [
+                  { branchManager: { is: null } },
+                  { branchManager: { role: { not: "BRANCH_MANAGER" } } },
+                  { branchManager: { isActive: false } },
+                ],
+              },
+            },
+            { teacherSupervision: { is: null } },
+          ],
         },
       });
 
@@ -250,22 +332,28 @@ export async function listItWorkspace(
   return {
     ok: true,
     data: {
-      rows: pageRows.map((teacher) => ({
-        id: teacher.id,
-        name: teacher.name,
-        email: teacher.email,
-        branchName: teacher.branch?.nameAr ?? null,
-        branchId: teacher.branchId,
-        isActive: teacher.isActive,
-        isVerified: teacher.emailVerifiedAt !== null,
-        viaRegistrationLink: teacher.registrationLinkId !== null,
-        registeredAt: teacher.createdAt,
-        supervisor: teacher.teacherSupervision?.supervisor ?? null,
-        supervisorAssignedAt: teacher.teacherSupervision?.updatedAt ?? null,
-        supervisorAssignedBy: teacher.teacherSupervision?.assignedBy?.name ?? null,
-        branchManagerName: teacher.branch?.branchManager?.name ?? null,
-        assignmentComplete: Boolean(teacher.branchId) && teacher.teacherSupervision !== null,
-      })),
+      rows: pageRows.map((teacher) => {
+        const assignment = assignmentStatusOf(teacher);
+        return {
+          id: teacher.id,
+          name: teacher.name,
+          email: teacher.email,
+          branchName: teacher.branch?.nameAr ?? null,
+          branchId: teacher.branchId,
+          isActive: teacher.isActive,
+          isVerified: teacher.emailVerifiedAt !== null,
+          viaRegistrationLink: teacher.registrationLinkId !== null,
+          registeredAt: teacher.createdAt,
+          supervisor: teacher.teacherSupervision?.supervisor ?? null,
+          supervisorAssignedAt: teacher.teacherSupervision?.updatedAt ?? null,
+          supervisorAssignedBy: teacher.teacherSupervision?.assignedBy?.name ?? null,
+          branchManagerName: assignment.branchManagerName,
+          // Compatibility flag — the granular status is the source of truth.
+          assignmentComplete: assignment.status === "COMPLETE",
+          assignmentStatus: assignment.status,
+          assignmentStatusLabel: TEACHER_ASSIGNMENT_STATUS_LABELS[assignment.status],
+        };
+      }),
       supervisors: supervisors.map((supervisor) => ({
         id: supervisor.id,
         name: supervisor.name,
@@ -410,16 +498,35 @@ export async function assignItTeacher(
     });
   });
 
+  // Resolved through the branch and validated by THE shared rule —
+  // identical to what the certificates will print for this teacher
+  // (active BRANCH_MANAGER of the branch's own school; never fabricated).
+  let branchManagerName: string | null = null;
+  if (branch.branchManagerId) {
+    const manager = await db.user.findUnique({
+      where: { id: branch.branchManagerId },
+      select: { id: true, name: true, role: true, isActive: true, schoolId: true },
+    });
+    branchManagerName = validatedBranchManagerName({
+      teacher: {
+        role: teacher.role,
+        schoolId: teacher.schoolId,
+        branch: {
+          id: branch.id,
+          schoolId: branch.schoolId,
+          branchManager: manager,
+        },
+      },
+    });
+  }
+
   return {
     ok: true,
     data: {
       teacherId: teacher.id,
       branchId: branch.id,
       supervisorId: supervisor.id,
-      branchManagerName: branch.branchManagerId ? (await db.user.findUnique({
-        where: { id: branch.branchManagerId },
-        select: { name: true },
-      }))?.name ?? null : null,
+      branchManagerName,
     },
   };
 }
@@ -602,8 +709,14 @@ export async function getItDashboardStats(
 ): Promise<ItDashboardStats> {
   const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
 
-  const [teachersActive, supervisorsActive, assignedActive, recoveryLinks24h, awaitingAssignment] =
-    await Promise.all([
+  const [
+    teachersActive,
+    supervisorsActive,
+    assignedActive,
+    recoveryLinks24h,
+    awaitingAssignment,
+    teachersWithoutBranchManager,
+  ] = await Promise.all([
       db.user.count({
         where: { schoolId, role: "TEACHER", isActive: true },
       }),
@@ -623,13 +736,44 @@ export async function getItDashboardStats(
           user: { schoolId, role: "TEACHER" },
         },
       }),
-      // Teachers missing a branch OR a supervisor — the assignment queue.
+      // Teachers missing ANY anchor — branch, branch manager (missing,
+      // re-roled or deactivated) or supervisor — the assignment queue.
       db.user.count({
         where: {
           schoolId,
           role: "TEACHER",
           isActive: true,
-          OR: [{ branchId: null }, { teacherSupervision: { is: null } }],
+          OR: [
+            { branchId: null },
+            {
+              branch: {
+                OR: [
+                  { branchManager: { is: null } },
+                  { branchManager: { role: { not: "BRANCH_MANAGER" } } },
+                  { branchManager: { isActive: false } },
+                ],
+              },
+            },
+            { teacherSupervision: { is: null } },
+          ],
+        },
+      }),
+      // Teachers on an ASSIGNED branch whose branch has no valid Branch
+      // Manager — exactly the population whose certificates degrade to
+      // the honest missing-signature placeholder until one is assigned.
+      db.user.count({
+        where: {
+          schoolId,
+          role: "TEACHER",
+          isActive: true,
+          branchId: { not: null },
+          branch: {
+            OR: [
+              { branchManager: { is: null } },
+              { branchManager: { role: { not: "BRANCH_MANAGER" } } },
+              { branchManager: { isActive: false } },
+            ],
+          },
         },
       }),
     ]);
@@ -641,5 +785,6 @@ export async function getItDashboardStats(
     unassignedActive: Math.max(0, teachersActive - assignedActive),
     recoveryLinks24h,
     awaitingAssignment,
+    teachersWithoutBranchManager,
   };
 }

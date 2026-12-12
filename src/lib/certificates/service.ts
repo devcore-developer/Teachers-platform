@@ -79,7 +79,10 @@ import {
   type CertificateResult,
 } from "@/lib/validation/certificates";
 import { checkRateLimit } from "@/lib/security/rate-limit";
-import { resolveSchoolSignatory } from "@/lib/certificates/signatory";
+import {
+  resolveTeacherBranchSignatory,
+  validatedBranchManagerName,
+} from "@/lib/certificates/signatory";
 
 export type { CertificateErrorCode, CertificateResult } from "@/lib/validation/certificates";
 
@@ -774,17 +777,22 @@ export async function issueCertificate(
   });
 
   /* ---------------------------------------------------------------- */
-  /* Signatory snapshot (SCHOOL_MANAGER of the issuing school).        */
-  /* Captured at ISSUANCE time and stored on the row — historical      */
-  /* certificates never change when the manager is renamed/replaced.   */
-  /* No manager -> issuance is BLOCKED (no fabricated names, no silent */
-  /* fallback, no hardcoded defaults). Existing certificates keep      */
-  /* whatever snapshot was taken when THEY were issued.                */
+  /* Signatory snapshot — the teacher's BRANCH MANAGER (the Part 3      */
+  /* rule). Resolved through teacher → branch → Branch.branchManagerId  */
+  /* and validated by the SAME shared rule every output path uses       */
+  /* (active BRANCH_MANAGER of the teacher's own branch/school). The    */
+  /* printed title stays «مدير المدرسة». No valid Branch Manager →      */
+  /* issuance is BLOCKED with an explicit administrative message (no    */
+  /* fabricated names, NO fallback to the General Manager). Assign the  */
+  /* branch's manager from the branches screen, then re-issue.          */
   /* ---------------------------------------------------------------- */
-  const signatory = await resolveSchoolSignatory(ctx.schoolId as string);
+  const signatory = await resolveTeacherBranchSignatory(
+    teacher.id,
+    ctx.schoolId
+  );
   if (!signatory) {
     return certificateFail(
-      "لا يمكن إصدار الشهادة — لا يوجد «المدير العام» نشط لهذه المدرسة لتوثيق الإصدار. عيّن المدير العام أولًا من صفحة إدارة الحسابات",
+      "لا يمكن إصدار الشهادة — لا يوجد «مدير فرع» صالح للفرع المسند لهذا المعلم. عيّن مديرًا للفرع من صفحة الفروع ثم أعد الإصدار",
       "RELATION_ERROR"
     );
   }
@@ -820,6 +828,10 @@ export async function issueCertificate(
             issuerRoleLabel: ISSUER_ROLE_LABELS[ctx.role] ?? null,
             schoolSignatoryName: signatory.name,
             schoolSignatoryTitle: signatory.title,
+            // Holder-name snapshot — the SAME survival guarantee auto-issue
+            // already writes (public verification stays valid after the
+            // teacher's account is PERMANENTLY deleted).
+            holderName: teacher.name,
             criteriaSnapshotJson: criteriaSnapshot,
           },
         });
@@ -1128,6 +1140,9 @@ export async function getCertificateView(
         select: {
           id: true,
           name: true,
+          // Needed by the shared signatory validator (role + tenant).
+          role: true,
+          schoolId: true,
           // Current explicit supervisor (unique per teacher) — used by
           // the premium sheet's signature column; never a fabricated name.
           teacherSupervision: {
@@ -1135,14 +1150,27 @@ export async function getCertificateView(
           },
           // Multi-branch feature — the teacher's branch + its manager,
           // resolved LIVE through the branch relationship (teacher →
-          // branch → branchManager). Never stored per-teacher, never
+          // branch → branchManager). The manager projection carries
+          // role/isActive/schoolId so the SHARED validator can enforce
+          // the Part 3 rule here too (active BRANCH_MANAGER of the
+          // branch's own school) — never stored per-teacher, never
           // client-supplied; null while unassigned/managerless.
           // gendersCsv feeds the gender-correct completion statement.
           branch: {
             select: {
+              id: true,
+              schoolId: true,
               nameAr: true,
               gendersCsv: true,
-              branchManager: { select: { name: true } },
+              branchManager: {
+                select: {
+                  id: true,
+                  name: true,
+                  role: true,
+                  isActive: true,
+                  schoolId: true,
+                },
+              },
             },
           },
         },
@@ -1256,7 +1284,21 @@ export async function getCertificateView(
       // All null after PERMANENT deletion (relation SetNull) — honest
       // degradation, never a substitute name.
       branchName: row.teacher?.branch?.nameAr ?? null,
-      branchManagerName: row.teacher?.branch?.branchManager?.name ?? null,
+      // Part 3 rule — THE shared validator (role, activity and school
+      // fences), the same one the issuance gate and public verification
+      // use, so preview/print/PDF/verification can never diverge.
+      // Null = honestly missing (no branch / no valid manager) or the
+      // teacher row is gone after PERMANENT deletion — never a substitute.
+      branchManagerName: validatedBranchManagerName({
+        teacher: row.teacher
+          ? {
+              role: row.teacher.role,
+              schoolId: row.teacher.schoolId,
+              branch: row.teacher.branch,
+            }
+          : null,
+        certificateSchoolId: row.schoolId,
+      }),
       issuerName: row.issuedBy?.name ?? null,
       issuerRoleLabel: row.issuerRoleLabel,
       schoolSignatoryName: row.schoolSignatoryName,

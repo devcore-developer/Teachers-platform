@@ -17,6 +17,12 @@ export const dynamic = "force-dynamic";
  * (getItDashboardStats reads the DB with the session's schoolId — never
  * a client value) plus quick entries to the exactly-two server-enforced
  * capabilities. Everything on this page is read-only.
+ *
+ * Assignment counters follow the SHARED status model: «بانتظار الإسناد»
+ * now means missing ANY anchor (branch / branch manager / supervisor),
+ * and the managerless-branch population gets its own honest counter —
+ * those teachers are exactly the ones whose certificates would print
+ * the missing-signature placeholder.
  */
 export default async function ItPage() {
   const ctx = await requireItCoordinatorContext();
@@ -25,8 +31,15 @@ export default async function ItPage() {
   const counters = [
     { label: "معلمون نشطون", value: stats.teachersActive },
     { label: "مشرفون نشطون", value: stats.supervisorsActive },
-    { label: "إسناد كامل (فرع + مشرف)", value: Math.max(0, stats.teachersActive - stats.awaitingAssignment) },
+    {
+      label: "إسناد كامل (فرع + مدير + مشرف)",
+      value: Math.max(0, stats.teachersActive - stats.awaitingAssignment),
+    },
     { label: "بانتظار الإسناد", value: stats.awaitingAssignment },
+    {
+      label: "فروع بدون مدير (معلموها)",
+      value: stats.teachersWithoutBranchManager,
+    },
   ];
 
   return (
@@ -50,14 +63,14 @@ export default async function ItPage() {
               </StatusBadge>
             ) : (
               <StatusBadge tone="success" withDot={false}>
-                كل المعلمين مكتملو الإسناد
+                جميع المعلمين مكتملو الإسناد
               </StatusBadge>
             )}
           </>
         }
       />
 
-      <div className="mb-6 grid grid-cols-2 gap-4 sm:grid-cols-4">
+      <div className="mb-6 grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
         {counters.map((counter) => (
           <div
             key={counter.label}
@@ -81,8 +94,8 @@ export default async function ItPage() {
           </span>
           <p className="font-extrabold">إسناد المعلمين (الفرع والمشرف)</p>
           <p className="mt-1 text-sm text-muted-foreground">
-            للمعلّم المسجّل ذاتيًا: اختر فرعه ومشرفه التربوي معًا واحفظ
-            بضغطة واحدة — تتحقق العملية من انتماء المعلم والفرع والمشرف لمدرستك
+            للمعلم المسجّل ذاتيًا: اختر فرعه ومشرفه التربوي معًا واحفظ بضغطة
+            واحدة — تتحقق العملية من انتماع المعلم والفرع والمشرف لمدرستك
             على الخادم، ويُشتق مدير الفرع تلقائيًا من الفرع المُسند.
           </p>
           <span className="mt-3 inline-block text-xs font-bold text-brand-600 group-hover:text-brand-700">
