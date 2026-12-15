@@ -80,6 +80,7 @@ import {
 } from "@/lib/validation/certificates";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import {
+  resolveSchoolGeneralManager,
   resolveTeacherBranchSignatory,
   validatedBranchManagerName,
 } from "@/lib/certificates/signatory";
@@ -241,6 +242,16 @@ export interface CertificateView {
    * Manager resolution is the single printed rule). */
   schoolSignatoryName: string | null;
   schoolSignatoryTitle: string | null;
+  /**
+   * Optional General Manager («المدير العام») ADDITIONAL signature —
+   * snapshotted at ISSUANCE time only when the issuing school's
+   * showGeneralManagerOnCertificates setting was enabled. Frozen on the
+   * row: toggling the school setting later never rewrites a historical
+   * certificate. Null = setting off / no active GM / legacy row — the
+   * sheet then renders exactly as before (no placeholder, no gap).
+   */
+  generalManagerSignatoryName: string | null;
+  generalManagerSignatoryTitle: string | null;
   revocation: { at: Date; reason: string; byName: string | null } | null;
   /** Parsed criteria snapshot (null for legacy rows / parse failures). */
   snapshot: {
@@ -796,6 +807,27 @@ export async function issueCertificate(
     );
   }
 
+  /* ---------------------------------------------------------------- */
+  /* Optional General Manager ADDITIONAL signature (school opt-in).     */
+  /* Evaluated at ISSUANCE time: when the issuing school's              */
+  /* showGeneralManagerOnCertificates setting is enabled, the school's  */
+  /* active SCHOOL_MANAGER («المدير العام») is resolved live and        */
+  /* snapshotted onto the row as a SEPARATE signature. It never         */
+  /* substitutes the Branch Manager signature above (which stays the    */
+  /* single required rule) and can never be another school's manager.   */
+  /* Setting off (or no active GM) → explicit null → no block is ever   */
+  /* rendered. Best-effort: a missing GM does NOT block issuance — the  */
+  /* BM gate above remains the only hard gate.                          */
+  /* ---------------------------------------------------------------- */
+  const schoolSetting = await db.school.findUnique({
+    where: { id: ctx.schoolId },
+    select: { showGeneralManagerOnCertificates: true },
+  });
+  const generalManager =
+    schoolSetting?.showGeneralManagerOnCertificates === true
+      ? await resolveSchoolGeneralManager(ctx.schoolId)
+      : null;
+
   const now = new Date();
   for (let attempt = 0; attempt < IDENTIFIER_GENERATION_ATTEMPTS; attempt += 1) {
     const certificateNumber = buildCertificateNumber(now);
@@ -830,6 +862,11 @@ export async function issueCertificate(
             // المدرسة»), holder/issuer = display names at issuance time.
             schoolSignatoryName: signatory.name,
             schoolSignatoryTitle: signatory.title,
+            // Optional GM additional signature — frozen at issuance (see
+            // the resolution block above): null while the school setting
+            // was off or no active GM existed.
+            generalManagerSignatoryName: generalManager?.name ?? null,
+            generalManagerSignatoryTitle: generalManager?.title ?? null,
             holderName: teacher.name,
             issuedByName: ctx.name ?? null,
             criteriaSnapshotJson: criteriaSnapshot,
@@ -1297,6 +1334,11 @@ export async function getCertificateView(
       issuerRoleLabel: row.issuerRoleLabel,
       schoolSignatoryName: row.schoolSignatoryName,
       schoolSignatoryTitle: row.schoolSignatoryTitle,
+      // The issuance-time GM snapshot — every output path (sheet, print,
+      // verification) renders THIS frozen value, so toggling the school
+      // setting later never rewrites a historical certificate.
+      generalManagerSignatoryName: row.generalManagerSignatoryName,
+      generalManagerSignatoryTitle: row.generalManagerSignatoryTitle,
       revocation,
       snapshot: parseSnapshot(row.criteriaSnapshotJson),
       events: row.events.map((event) => ({
@@ -1545,4 +1587,4 @@ async function countEligibleAwaiting(schoolId: string): Promise<number> {
     if (allPassed) awaiting += 1;
   }
   return awaiting;
-}  
+}

@@ -36,8 +36,17 @@ import { db } from "@/lib/db";
 /*      honestly (placeholder on the sheet, signature omitted on        */
 /*      verification, issuance blocked with a clear message).           */
 /*                                                                      */
+/* Optional General Manager ADDITIONAL signature (school-level opt-in): */
+/* a school may enable showGeneralManagerOnCertificates — certificates  */
+/* issued while enabled ALSO snapshot the school's own active           */
+/* SCHOOL_MANAGER as a SEPARATE signature block (resolveSchoolGeneral   */
+/* Manager below). This never touches rule 4: the GM never appears in   */
+/* the Branch Manager position and never substitutes a missing manager. */
+/*                                                                      */
 /* Everything goes through the same validator so no view can diverge.   */
 /* ------------------------------------------------------------------ */
+
+import { CERT_GENERAL_MANAGER_TITLE_AR } from "@/config/certificates";
 
 /** Official Arabic title printed beneath the signatory name. */
 export const SCHOOL_SIGNATORY_TITLE = "مدير المدرسة";
@@ -168,5 +177,54 @@ export async function resolveTeacherBranchSignatory(
     userId: teacher.branchManager.id,
     name,
     title: SCHOOL_SIGNATORY_TITLE,
+  };
+}
+
+export interface SchoolGeneralManagerSignatory {
+  /** The SCHOOL_MANAGER user the signature was resolved from. */
+  userId: string;
+  /** Official display name at resolution time. */
+  name: string;
+  /** Always «المدير العام». */
+  title: string;
+}
+
+/**
+ * Resolve the school's General Manager («المدير العام») — the ACTIVE
+ * SCHOOL_MANAGER user OF THIS SCHOOL ONLY, for the OPTIONAL additional
+ * certificate signature (school-level showGeneralManagerOnCertificates
+ * setting, evaluated at ISSUANCE time by the caller).
+ *
+ * Same-school fence: the lookup filters on the school id, so another
+ * school's manager can never leak in. Never a fallback for the Branch
+ * Manager rule above — a null here simply means the additional block is
+ * not printed. When a school holds several active SCHOOL_MANAGER rows,
+ * the EARLIEST-CREATED one is chosen deterministically so every output
+ * path resolves the same name.
+ *
+ * Returns null when the school has no active named General Manager —
+ * callers must degrade honestly (no signature block rendered).
+ */
+export async function resolveSchoolGeneralManager(
+  schoolId: string
+): Promise<SchoolGeneralManagerSignatory | null> {
+  if (!schoolId) return null;
+
+  const gm = await db.user.findFirst({
+    where: {
+      schoolId,
+      role: "SCHOOL_MANAGER",
+      isActive: true,
+      name: { not: "" },
+    },
+    select: { id: true, name: true },
+    orderBy: { createdAt: "asc" },
+  });
+  if (!gm) return null;
+
+  return {
+    userId: gm.id,
+    name: gm.name,
+    title: CERT_GENERAL_MANAGER_TITLE_AR,
   };
 }

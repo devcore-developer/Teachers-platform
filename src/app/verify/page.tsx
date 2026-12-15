@@ -40,6 +40,10 @@ interface VerifiedCertificate {
   expiresAt: Date | null;
   signatoryName: string | null;
   signatoryTitle: string | null;
+  /** Optional General Manager ADDITIONAL signature — the frozen
+   * issuance-time snapshot (rendered ONLY when present). */
+  gmSignatoryName: string | null;
+  gmSignatoryTitle: string | null;
   /** Issuing-school identity for the branded result card. */
   brandColor: string;
   logoUrl: string | null;
@@ -61,6 +65,12 @@ async function lookup(query: string): Promise<VerifiedCertificate | null> {
       teacherId: true,
       schoolId: true,
       holderName: true,
+      // Optional General Manager ADDITIONAL signature snapshot — read
+      // straight from the issuance-time record (never resolved live, so
+      // a historical certificate always verifies with its original set
+      // of signatories).
+      generalManagerSignatoryName: true,
+      generalManagerSignatoryTitle: true,
       teacher: { select: { name: true } },
       school: { select: { nameAr: true, brandColor: true, logoUrl: true } },
       course: { select: { titleAr: true, estimatedHours: true } },
@@ -73,9 +83,11 @@ async function lookup(query: string): Promise<VerifiedCertificate | null> {
   // the SAME single rule used by the printed sheet and the issuance
   // gate (validated: active BRANCH_MANAGER of the teacher's own school,
   // title «مدير المدرسة»). The General Manager snapshot is NEVER printed
-  // here as a substitute; when the teacher's account was PERMANENTLY
-  // deleted (teacherId nulled) or no valid Branch Manager exists, the
-  // signature stays explicitly null and the card degrades honestly.
+  // here as a substitute — it renders ONLY as the separate additional
+  // signature below, from the frozen issuance-time snapshot; when the
+  // teacher's account was PERMANENTLY deleted (teacherId nulled) or no
+  // valid Branch Manager exists, the signature stays explicitly null and
+  // the card degrades honestly.
   const signatory = row.teacherId
     ? await resolveTeacherBranchSignatory(row.teacherId, row.schoolId)
     : null;
@@ -94,6 +106,8 @@ async function lookup(query: string): Promise<VerifiedCertificate | null> {
     expiresAt: row.expiresAt,
     signatoryName: signatory?.name ?? null,
     signatoryTitle: signatory?.title ?? null,
+    gmSignatoryName: row.generalManagerSignatoryName,
+    gmSignatoryTitle: row.generalManagerSignatoryTitle,
     brandColor: row.school.brandColor,
     logoUrl: row.school.logoUrl,
   };
@@ -243,6 +257,17 @@ export default async function VerifyPage({
                       <dd className="mt-0.5 font-semibold text-slate-800">
                         {result.signatoryName}
                         {result.signatoryTitle ? ` — ${result.signatoryTitle}` : ""}
+                      </dd>
+                    </div>
+                  )}
+                  {result.gmSignatoryName && (
+                    <div className="sm:col-span-2">
+                      <dt className="text-xs font-semibold text-slate-400">
+                        توقيع إضافي — المدير العام
+                      </dt>
+                      <dd className="mt-0.5 font-semibold text-slate-800">
+                        {result.gmSignatoryName}
+                        {result.gmSignatoryTitle ? ` — ${result.gmSignatoryTitle}` : ""}
                       </dd>
                     </div>
                   )}

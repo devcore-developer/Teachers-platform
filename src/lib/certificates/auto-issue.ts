@@ -8,7 +8,10 @@ import {
   IDENTIFIER_GENERATION_ATTEMPTS,
   PLATFORM_NAME_AR,
 } from "@/config/certificates";
-import { resolveTeacherBranchSignatory } from "@/lib/certificates/signatory";
+import {
+  resolveSchoolGeneralManager,
+  resolveTeacherBranchSignatory,
+} from "@/lib/certificates/signatory";
 import { notifyCertificateIssued } from "@/lib/notifications/hooks";
 import { db } from "@/lib/db";
 
@@ -199,6 +202,21 @@ export async function issueCourseCompletionCertificate(
       };
     }
 
+    // Optional General Manager ADDITIONAL signature — the SAME
+    // issuance-time evaluation as the manual flow: the school's
+    // showGeneralManagerOnCertificates setting decides whether the
+    // school's active SCHOOL_MANAGER is snapshotted as a SEPARATE
+    // signature. Never a substitute for the Branch Manager gate above;
+    // setting off / no active GM → explicit null (no block rendered).
+    const schoolSetting = await db.school.findUnique({
+      where: { id: teacher.schoolId },
+      select: { showGeneralManagerOnCertificates: true },
+    });
+    const generalManager =
+      schoolSetting?.showGeneralManagerOnCertificates === true
+        ? await resolveSchoolGeneralManager(teacher.schoolId)
+        : null;
+
     const standings = course.assessments.map((assessment) => {
       const own = attempts.filter(
         (attempt) => attempt.assessmentId === assessment.id
@@ -276,6 +294,9 @@ export async function issueCourseCompletionCertificate(
               criteriaSnapshotJson: criteriaSnapshot,
               schoolSignatoryName: signatory.name,
               schoolSignatoryTitle: signatory.title,
+              // Optional GM additional signature — frozen at issuance.
+              generalManagerSignatoryName: generalManager?.name ?? null,
+              generalManagerSignatoryTitle: generalManager?.title ?? null,
               // Snapshots that survive PERMANENT account deletion.
               holderName: teacher.name,
               issuedByName: teacher.name,

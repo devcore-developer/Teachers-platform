@@ -246,6 +246,20 @@ export default async function CertificateViewPage({
                 {view.branchManagerName ?? "غير محدد — لم يُسند مدير فرع للمعلم"}
               </dd>
             </div>
+            {/* Optional General Manager ADDITIONAL signature — the frozen
+                issuance-time snapshot; rendered ONLY when the certificate
+                carries one (school opt-in at issuance time). */}
+            {view.generalManagerSignatoryName ? (
+              <div className="flex justify-between gap-4">
+                <dt className="text-slate-500">توقيع إضافي — المدير العام</dt>
+                <dd className="font-medium text-slate-700">
+                  {view.generalManagerSignatoryName}
+                  {view.generalManagerSignatoryTitle
+                    ? ` (${view.generalManagerSignatoryTitle})`
+                    : ""}
+                </dd>
+              </div>
+            ) : null}
             {view.revocation ? (
               <>
                 <div className="flex justify-between gap-4">

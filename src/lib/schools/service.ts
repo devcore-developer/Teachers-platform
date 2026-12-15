@@ -729,3 +729,77 @@ export async function setBranchActive(
   });
   return { ok: true, data: updated };
 }
+
+/* ------------------------------------------------------------------ */
+/* School certificate settings — optional General Manager signature     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Toggle the school-level showGeneralManagerOnCertificates setting —
+ * whether certificates ISSUED while enabled additionally snapshot the
+ * school's General Manager («المدير العام») as a separate signature.
+ *
+ * Authorization (deliberate, per the certificate-signature spec — NOT
+ * the branding convention): only the SCHOOL_MANAGER of the school may
+ * change it; SUPER_ADMIN may manage it because the existing platform
+ * convention already grants SUPER_ADMIN per-school management (school
+ * branding, deletion). Every other role fails closed. The actor ALWAYS
+ * comes from the session (or an injected test actor) — never from a
+ * client payload; a SCHOOL_MANAGER pointing at another tenant is a hard
+ * rejection.
+ *
+ * The setting is evaluated at ISSUANCE time by the certificate flows —
+ * toggling it here never rewrites previously issued certificates.
+ */
+export async function setGeneralManagerCertificateSetting(
+  schoolId: string,
+  enabled: boolean,
+  actor?: AdminContext
+): Promise<ServiceResult<{ showGeneralManagerOnCertificates: boolean }>> {
+  const ctx = actor ?? (await requireAdminContext());
+
+  if (ctx.role !== "SCHOOL_MANAGER" && ctx.role !== "SUPER_ADMIN") {
+    return {
+      ok: false,
+      message: "إدارة هذا الإعداد متاحة للمدير العام فقط",
+      code: "FORBIDDEN",
+    };
+  }
+
+  if (!schoolId) {
+    return { ok: false, message: "معرّف المدرسة مطلوب", code: "VALIDATION_ERROR" };
+  }
+
+  // Tenant fence — SCHOOL_MANAGER is confined to its own school
+  // (structural: the school id comes from the session, never the
+  // payload, so a foreign tenant id can never be self-granted).
+  if (ctx.role === "SCHOOL_MANAGER") {
+    if (!ctx.schoolId) {
+      return { ok: false, message: "النطاق المدرسي غير محدد", code: "FORBIDDEN" };
+    }
+    if (ctx.schoolId !== schoolId) {
+      return {
+        ok: false,
+        message: "لا تملك صلاحية تعديل إعدادات مدرسة أخرى",
+        code: "FORBIDDEN",
+      };
+    }
+  }
+
+  try {
+    const school = await db.school.update({
+      where: { id: schoolId },
+      data: { showGeneralManagerOnCertificates: enabled },
+      select: { showGeneralManagerOnCertificates: true },
+    });
+    return { ok: true, data: school };
+  } catch (error) {
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === "P2025"
+    ) {
+      return { ok: false, message: "المدرسة غير موجودة", code: "NOT_FOUND" };
+    }
+    return { ok: false, message: "تعذر حفظ الإعداد — أعد المحاولة" };
+  }
+}

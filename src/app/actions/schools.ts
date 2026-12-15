@@ -8,6 +8,7 @@ import {
   createSchool,
   setBranchActive,
   setBranchManager,
+  setGeneralManagerCertificateSetting,
   setSchoolActive,
   updateBranch,
   updateSchool,
@@ -180,6 +181,22 @@ export async function deleteSchoolAction(
   schoolId: string
 ): Promise<ServiceResult<SchoolDeletionSummary>> {
   const result = await deleteSchool(schoolId);
+  if (result.ok) revalidateSchoolPaths(schoolId);
+  return result;
+}
+
+/**
+ * Toggle the school's optional General Manager certificate-signature
+ * setting (showGeneralManagerOnCertificates) — a thin wrapper: all
+ * authorization (SCHOOL_MANAGER own-school / SUPER_ADMIN, tenant fence)
+ * lives inside the service; the actor NEVER comes from the client.
+ * Returns the STORED value so the toggle always reflects the truth.
+ */
+export async function setGeneralManagerCertificateSettingAction(
+  schoolId: string,
+  enabled: boolean
+): Promise<ServiceResult<{ showGeneralManagerOnCertificates: boolean }>> {
+  const result = await setGeneralManagerCertificateSetting(schoolId, enabled);
   if (result.ok) revalidateSchoolPaths(schoolId);
   return result;
 }

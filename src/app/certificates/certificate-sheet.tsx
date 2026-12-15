@@ -26,7 +26,8 @@
  *     (branchManagerName). The printed TITLE is «مدير المدرسة» — a
  *     document wording that is deliberately different from the
  *     signer's platform role label («مدير الفرع»). The General Manager
- *     (SCHOOL_MANAGER) is NEVER printed in this position, no other
+ *     (SCHOOL_MANAGER) is NEVER printed in THIS position (it may appear
+ *     only as the separate optional snapshot column below), no other
  *     manager is ever used, and when the teacher has no assigned
  *     manager the column degrades to an honest placeholder instead of
  *     a fabricated signature (the hint line says the manager must be
@@ -34,6 +35,14 @@
  *   - Supervisor signature = the teacher's CURRENT explicit supervisor
  *     (supervisorName) — unchanged supervision logic; honest
  *     placeholder when unassigned.
+ *   - OPTIONAL GENERAL-MANAGER SIGNATURE (school-level opt-in): when
+ *     the issuing school had showGeneralManagerOnCertificates enabled
+ *     at ISSUANCE time, the frozen snapshot
+ *     (generalManagerSignatoryName/Title, printed title «المدير
+ *     العام») renders as an ADDITIONAL signature column. The column
+ *     renders ONLY when a snapshot exists — with the setting off
+ *     (the default) the sheet is visually identical to before: no
+ *     placeholder, no empty space, no layout change.
  *   - Completion statement = view.completionStatement — the
  *     gender-correct form chosen server-side from the branch
  *     classification (boys / girls / neutral); never one hardcoded
@@ -56,6 +65,7 @@ import { CalendarCheck, Clock } from "lucide-react";
 
 import type { CertificateView } from "@/lib/certificates/service";
 import {
+  CERT_GENERAL_MANAGER_TITLE_AR,
   CERT_INK,
   CERT_INSTITUTIONAL_STATEMENT_AR,
   CERT_SCHOOL_SIGNATURE_TITLE_AR,
@@ -154,6 +164,9 @@ export function CertificateSheet({
   const secondary = view.school.brandColorSecondary ?? brand;
   const gold = view.school.brandColorAccent ?? CERTIFICATE_GOLD;
   const schoolInitial = view.school.nameAr.trim().charAt(0) || "؟";
+  // Optional General Manager ADDITIONAL signature — the issuance-time
+  // snapshot. Null (default) → the column is never rendered at all.
+  const gmSignatoryName = view.generalManagerSignatoryName;
 
   const printColors = {
     WebkitPrintColorAdjust: "exact",
@@ -381,14 +394,42 @@ export function CertificateSheet({
               </div>
             </div>
 
-            {/* ── Bottom rail (RTL): school-management signature (right,
-                signer = the teacher's actual Branch Manager, printed title
-                «مدير المدرسة») · QR verification (center) · supervisor
-                signature (left) — the reference composition. ── */}
+            {/* ── Bottom rail (RTL): OPTIONAL General Manager snapshot
+                (rightmost — rendered ONLY when the certificate carries
+                one, i.e. the school-level opt-in setting was enabled at
+                issuance) · school-management signature (signer = the
+                teacher's actual Branch Manager, printed title
+                «مدير المدرسة») · QR verification · supervisor
+                signature. Without the GM snapshot (default) the rail is
+                the original 3-cell composition, unchanged. ── */}
             <div
-              className="cert-bottom relative z-10 mt-5 grid grid-cols-1 items-end gap-y-4 border-t pt-4 sm:grid-cols-[1fr_auto_1fr]"
+              className={`cert-bottom relative z-10 mt-5 grid grid-cols-1 items-end gap-y-4 border-t pt-4 ${
+                gmSignatoryName
+                  ? "sm:grid-cols-[1fr_1fr_auto_1fr]"
+                  : "sm:grid-cols-[1fr_auto_1fr]"
+              }`}
               style={{ borderColor: `${gold}66` }}
             >
+              {/* Optional General Manager signature — the frozen
+                  issuance-time snapshot of the school's own SCHOOL_MANAGER
+                  («المدير العام»). A SEPARATE signature: never in the
+                  Branch Manager position, never a substitution, and never
+                  rendered for certificates issued while the setting was
+                  off. */}
+              {gmSignatoryName ? (
+                <div className="flex justify-center">
+                  <SignatureColumn
+                    roleLabel={
+                      view.generalManagerSignatoryTitle ??
+                      CERT_GENERAL_MANAGER_TITLE_AR
+                    }
+                    name={gmSignatoryName}
+                    hint="التوقيع والاعتماد"
+                    brand={brand}
+                  />
+                </div>
+              ) : null}
+
               {/* School-management signature — the NAME is the teacher's
                   Branch Manager (live server-side resolution through the
                   branch); the printed title is the document wording

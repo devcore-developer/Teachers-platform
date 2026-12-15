@@ -178,21 +178,21 @@ export const CERT_TITLE_AR = "شهادة إتمام تدريب";
  * follows, so no extra label is printed inside the box.
  */
 export const CERT_INSTITUTIONAL_STATEMENT_AR =
-  "يشهد مكتب التطوير التربوي بمدرسة قرطبة الأهلية بأن المعلم / المعلمة";
+  "يشهد مكتب التطوير التربوي بمدارس قرطبة الأهلية بأن المعلم / المعلمة";
 
 /**
  * Completion statements — the grammatical form is chosen SERVER-SIDE
  * (getCertificateView) from the only gender data the platform keeps:
  * the teacher's branch classification (gendersCsv). Boys-only branch →
  * masculine, girls-only branch → feminine, mixed/unknown → the neutral
- * «قد أنجز / أنجزت» form. Never hardcoded to one form on the sheet.
+ * «قد اجتاز / اجتازت» form. Never hardcoded to one form on the sheet.
  */
 export const CERT_COMPLETION_MASCULINE_AR =
-  "قد أنجز جميع متطلبات الدورة التدريبية";
+  "قد اجتاز جميع متطلبات الدورة التدريبية";
 export const CERT_COMPLETION_FEMININE_AR =
-  "أنجزت جميع متطلبات الدورة التدريبية";
+  "اجتازت جميع متطلبات الدورة التدريبية";
 export const CERT_COMPLETION_NEUTRAL_AR =
-  "قد أنجز / أنجزت جميع متطلبات الدورة التدريبية";
+  "قد اجتاز / اجتازت جميع متطلبات الدورة التدريبية";
 
 /**
  * The printed job title of the school-management signature position —
@@ -201,6 +201,23 @@ export const CERT_COMPLETION_NEUTRAL_AR =
  * role label; the technical roles and permissions are untouched.
  */
 export const CERT_SCHOOL_SIGNATURE_TITLE_AR = "مدير المدرسة";
+
+/**
+ * The printed job title of the OPTIONAL General Manager signature block
+ * (school-level opt-in setting showGeneralManagerOnCertificates). The
+ * signer is the school's active SCHOOL_MANAGER whose platform label is
+ * already «المدير العام» — the printed title matches it. A separate
+ * ADDITIONAL signature: it never appears in the «مدير المدرسة» position
+ * and is never a substitute for the Branch Manager rule.
+ */
+export const CERT_GENERAL_MANAGER_TITLE_AR = "المدير العام";
+
+/** School-setting label — «إظهار اسم المدير العام على الشهادات». */
+export const CERT_GM_SETTING_LABEL_AR = "إظهار اسم المدير العام على الشهادات";
+
+/** School-setting description shown under the toggle. */
+export const CERT_GM_SETTING_DESCRIPTION_AR =
+  "عند التفعيل، يظهر اسم المدير العام كتوقيع إضافي على شهادات المدرسة.";
 
 /** English institutional names for the header columns. */
 export const DEV_OFFICE_NAME_EN = "Educational Development Office";

@@ -21,6 +21,7 @@ import { roleLabel } from "@/lib/auth/roles";
 import { getPlatformSettings } from "@/lib/platform-settings";
 import { Card, PageHeader } from "@/app/assignments/ui";
 import { PlatformSettingsForm } from "./platform-settings-form";
+import { GeneralManagerSettingForm } from "./general-manager-setting";
 
 export const dynamic = "force-dynamic";
 
@@ -96,11 +97,13 @@ export default async function SettingsPage() {
     ? await db.school.findUnique({
         where: { id: user.schoolId },
         select: {
+          id: true,
           nameAr: true,
           nameEn: true,
           logoUrl: true,
           brandColor: true,
           isActive: true,
+          showGeneralManagerOnCertificates: true,
           _count: { select: { users: true, branches: true } },
         },
       })
@@ -184,6 +187,26 @@ export default async function SettingsPage() {
           </p>
         </Card>
       )}
+
+      {/* Certificate settings — the school-level opt-in for the OPTIONAL
+          General Manager signature. Only the SCHOOL_MANAGER sees the
+          control (the spec restricts the mutation to it + SUPER_ADMIN);
+          the server action re-checks authorization on every call, so
+          hiding the control for other roles is cosmetic only. */}
+      {user.role === "SCHOOL_MANAGER" && school ? (
+        <div className="mt-6">
+          <Card>
+            <h3 className="mb-3 flex items-center gap-2 text-sm font-bold text-slate-800">
+              <Settings className="size-4 text-[#1D5BD6]" aria-hidden="true" />
+              إعدادات الشهادات
+            </h3>
+            <GeneralManagerSettingForm
+              schoolId={school.id}
+              initialEnabled={school.showGeneralManagerOnCertificates}
+            />
+          </Card>
+        </div>
+      ) : null}
 
       <div className="mt-6 grid gap-4 md:grid-cols-3">
         {links.map((link) => {

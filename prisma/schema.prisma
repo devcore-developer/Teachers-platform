@@ -53,6 +53,15 @@ model School {
   brandColorNeutral   String?
   /// Optional school tagline rendered under the school name.
   brandTagline        String?
+  /// Certificate signatory option — school-level, General Manager opt-in.
+  /// When TRUE, certificates issued WHILE the flag is on snapshot the
+  /// school's ACTIVE SCHOOL_MANAGER («المدير العام») as an ADDITIONAL
+  /// signature (generalManagerSignatoryName/Title on the certificate
+  /// row). Default FALSE = certificates render exactly as before.
+  /// Evaluated at ISSUANCE time only — toggling the flag later never
+  /// rewrites previously issued certificates. Managed by the
+  /// SCHOOL_MANAGER of the school (SUPER_ADMIN per platform convention).
+  showGeneralManagerOnCertificates Boolean @default(false)
   isActive            Boolean  @default(true)
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
@@ -1191,6 +1200,15 @@ model Certificate {
   /// hardcoded). Null = legacy certificate or no manager existed then.
   schoolSignatoryName  String?
   schoolSignatoryTitle String?
+  /// Optional General Manager («المدير العام») ADDITIONAL signature —
+  /// captured at ISSUANCE time ONLY when the issuing school's
+  /// showGeneralManagerOnCertificates setting was enabled, resolved from
+  /// the school's ACTIVE SCHOOL_MANAGER (same-school fence, never a
+  /// fallback for the Branch Manager rule). Null = setting off at
+  /// issuance, no active GM, or a legacy row. Frozen at issuance:
+  /// toggling the school setting later never rewrites these fields.
+  generalManagerSignatoryName  String?
+  generalManagerSignatoryTitle String?
   /// Historical snapshot of the CERTIFIED TEACHER's display name at
   /// issuance time — the certificate stays fully verifiable after the
   /// account row is PERMANENTLY deleted (teacher FK nulled by SetNull).
