@@ -470,8 +470,12 @@ export async function markLessonComplete(
 
   // Sequential gate — every published lesson BEFORE this one must be
   // completed when the course enforces sequential learning. Applies to
-  // BOTH paths (manual + heartbeat): API requests cannot skip ahead.
-  if (course.requireSequentialLessons && viewer.role === "TEACHER") {
+  // BOTH learner categories (TEACHER + administrative TRAINEE) and both
+  // write paths (manual + heartbeat): API requests cannot skip ahead.
+  if (
+    course.requireSequentialLessons &&
+    (viewer.role === "TEACHER" || viewer.role === "TRAINEE")
+  ) {
     const sections = await db.courseSection.findMany({
       where: { courseId: course.id },
       orderBy: { orderIndex: "asc" },
@@ -504,9 +508,13 @@ export async function markLessonComplete(
     }
   }
 
-  // Only teachers build progress; staff previews never write rows.
-  if (viewer.role !== "TEACHER") {
-    return progressFail("متابعة تقدم الدروس متاحة للمعلمين فقط", "FORBIDDEN");
+  // Only the learner categories (TEACHER + administrative TRAINEE)
+  // build progress; staff previews never write rows.
+  if (viewer.role !== "TEACHER" && viewer.role !== "TRAINEE") {
+    return progressFail(
+      "متابعة تقدم الدروس متاحة للمعلمين والمتدربين الإداريين فقط",
+      "FORBIDDEN"
+    );
   }
 
   // Auto-enroll on the first interaction (idempotent).

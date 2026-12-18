@@ -65,6 +65,15 @@ export const navItems: NavItem[] = [
     plannedFeatures: [],
   },
   {
+    id: "trainee-dashboard",
+    label: "تدريبي",
+    href: "/trainee",
+    description:
+      "لوحة المتدرب الإداري: الدورات المتاحة ودوراتي والدورات المكتملة والاختبارات وشهاداتي وتقدمي التدريبي.",
+    icon: GraduationCap,
+    plannedFeatures: [],
+  },
+  {
     id: "schools",
     label: "المدارس والفروع",
     href: "/schools",

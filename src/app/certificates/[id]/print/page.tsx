@@ -19,6 +19,7 @@ import { getCertificateView } from "@/lib/certificates/service";
 import { qrDataUrl } from "@/lib/certificates/qr";
 import { AccessDenied } from "@/app/assignments/ui";
 import { CertificateSheet } from "@/app/certificates/certificate-sheet";
+import { TraineeCertificateSheet } from "@/app/certificates/trainee-certificate-sheet";
 import { AutoPrint } from "./auto-print";
 
 export const dynamic = "force-dynamic";
@@ -51,7 +52,13 @@ export default async function CertificatePrintPage({
     <div id="certificate-print-page-root">
       <AutoPrint certificateNumber={view.certificateNumber} />
 
-      <CertificateSheet view={view} qrDataUrl={qr} verifyUrl={verifyUrl} />
+      {/* TEMPLATE SELECTION — by the certificate's learner-type snapshot
+          (the row), never by the URL or a client choice. */}
+      {view.learnerType === "ADMIN_TRAINEE" ? (
+        <TraineeCertificateSheet view={view} qrDataUrl={qr} verifyUrl={verifyUrl} />
+      ) : (
+        <CertificateSheet view={view} qrDataUrl={qr} verifyUrl={verifyUrl} />
+      )}
 
       <div className="no-print mt-6 text-center">
         <Link

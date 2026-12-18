@@ -244,14 +244,45 @@ export interface CertificateView {
   schoolSignatoryTitle: string | null;
   /**
    * Optional General Manager («المدير العام») ADDITIONAL signature —
-   * snapshotted at ISSUANCE time only when the issuing school's
-   * showGeneralManagerOnCertificates setting was enabled. Frozen on the
-   * row: toggling the school setting later never rewrites a historical
-   * certificate. Null = setting off / no active GM / legacy row — the
-   * sheet then renders exactly as before (no placeholder, no gap).
+   * resolved DYNAMICALLY at READ/RENDER time from the certificate's
+   * owning school: the school's CURRENT showGeneralManagerOnCertificates
+   * setting decides whether the block exists, and the signer is that
+   * school's CURRENT active SCHOOL_MANAGER. NOT a stored snapshot —
+   * enabling the setting shows the signature on ALL of the school's
+   * certificates (issued before AND after enabling), disabling it removes
+   * it from all, with no database backfill and no certificate-row
+   * rewrite. Null = setting off OR the school has no active GM (the
+   * sheet then renders the administrative placeholder, never a fallback
+   * name).
    */
   generalManagerSignatoryName: string | null;
   generalManagerSignatoryTitle: string | null;
+  /**
+   * The owning school's LIVE showGeneralManagerOnCertificates setting at
+   * read time — the render-time switch driving the GM signature above.
+   * For ADMIN_TRAINEE certificates this flag is always true (the trainee
+   * design REQUIRES the General Manager signature; the school setting
+   * gates TEACHER certificates only).
+   */
+  generalManagerSettingEnabled: boolean;
+  /**
+   * Learner-type SNAPSHOT (Certificate.learnerType) deciding which
+   * certificate template renders this record everywhere — details/
+   * preview, print/PDF and public verification. TEACHER (default, all
+   * historical rows) | ADMIN_TRAINEE. Chosen from the row, never from
+   * the URL or a client choice.
+   */
+  learnerType: string;
+  /**
+   * TRAINER signature snapshot for ADMIN_TRAINEE certificates — the
+   * course creator's display name captured at issuance. Null for
+   * teacher certificates (no trainer signature) and when no valid
+   * creator existed at issuance (the sheet degrades to the honest
+   * placeholder; no name is ever invented).
+   */
+  trainerName: string | null;
+  /** Printed title beneath the trainer name («المدرب»). */
+  trainerTitle: string | null;
   revocation: { at: Date; reason: string; byName: string | null } | null;
   /** Parsed criteria snapshot (null for legacy rows / parse failures). */
   snapshot: {
@@ -808,16 +839,17 @@ export async function issueCertificate(
   }
 
   /* ---------------------------------------------------------------- */
-  /* Optional General Manager ADDITIONAL signature (school opt-in).     */
-  /* Evaluated at ISSUANCE time: when the issuing school's              */
-  /* showGeneralManagerOnCertificates setting is enabled, the school's  */
-  /* active SCHOOL_MANAGER («المدير العام») is resolved live and        */
-  /* snapshotted onto the row as a SEPARATE signature. It never         */
-  /* substitutes the Branch Manager signature above (which stays the    */
-  /* single required rule) and can never be another school's manager.   */
-  /* Setting off (or no active GM) → explicit null → no block is ever   */
-  /* rendered. Best-effort: a missing GM does NOT block issuance — the  */
-  /* BM gate above remains the only hard gate.                          */
+  /* Optional General Manager AUDIT snapshot (school opt-in).           */
+  /* DISPLAY is resolved DYNAMICALLY at every read (getCertificateView  */
+  /* + the public verification page): the school's CURRENT              */
+  /* showGeneralManagerOnCertificates setting and CURRENT active        */
+  /* SCHOOL_MANAGER decide the printed block for ALL of the school's    */
+  /* certificates — old and new — with no backfill. This issuance-time  */
+  /* write is therefore AUDIT-ONLY (who held the GM office when the     */
+  /* certificate was issued); it is never read for display and never    */
+  /* rewritten by setting changes. It never substitutes the Branch      */
+  /* Manager gate above (the single hard gate) and best-effort: a       */
+  /* missing GM does NOT block issuance.                                */
   /* ---------------------------------------------------------------- */
   const schoolSetting = await db.school.findUnique({
     where: { id: ctx.schoolId },
@@ -862,9 +894,9 @@ export async function issueCertificate(
             // المدرسة»), holder/issuer = display names at issuance time.
             schoolSignatoryName: signatory.name,
             schoolSignatoryTitle: signatory.title,
-            // Optional GM additional signature — frozen at issuance (see
-            // the resolution block above): null while the school setting
-            // was off or no active GM existed.
+            // GM AUDIT snapshot at issuance (who held the GM office then)
+            // — display resolves dynamically at read time; this value is
+            // never read for display.
             generalManagerSignatoryName: generalManager?.name ?? null,
             generalManagerSignatoryTitle: generalManager?.title ?? null,
             holderName: teacher.name,
@@ -1076,8 +1108,13 @@ export async function listCertificatesForManage(
 export async function listCertificatesForTeacher(
   viewer: CertificateViewer
 ): Promise<CertificateResult<CertificateManageRow[]>> {
-  if (viewer.role !== "TEACHER") {
-    return certificateFail("قائمة الشهادات متاحة للمعلمين فقط", "FORBIDDEN");
+  // Owner-only list for BOTH learner categories (TEACHER + TRAINEE) —
+  // the trainee sees exactly its own certificates, nothing wider.
+  if (viewer.role !== "TEACHER" && viewer.role !== "TRAINEE") {
+    return certificateFail(
+      "قائمة الشهادات متاحة للمعلمين والمتدربين الإداريين فقط",
+      "FORBIDDEN"
+    );
   }
   const rows = await db.certificate.findMany({
     where: { teacherId: viewer.id },
@@ -1221,6 +1258,9 @@ export async function getCertificateView(
           brandColorAccent: true,
           brandColorNeutral: true,
           brandTagline: true,
+          // DYNAMIC GM signature switch — the owning school's CURRENT
+          // setting is read on every view (never a stored snapshot).
+          showGeneralManagerOnCertificates: true,
         },
       },
       course: { select: { titleAr: true, titleEn: true, estimatedHours: true } },
@@ -1236,16 +1276,16 @@ export async function getCertificateView(
   if (!row) return certificateFail("الشهادة غير موجودة", "NOT_FOUND");
 
   // Ownership / scope enforcement (server-side, never UI-hidden-only):
-  //   TEACHER   → owner only;
+  //   TEACHER + TRAINEE (administrative trainee) → owner only;
   //   SUPER_ADMIN → platform-wide read-only;
   //   other back-office roles → own school only. SCHOOL_MANAGER issues
   //   and signs its school's certificates, so it reads their records
   //   too — certificateScopeError structurally fences it to its own
   //   school (ctx.schoolId !== schoolId → FORBIDDEN).
-  if (viewer.role === "TEACHER") {
+  if (viewer.role === "TEACHER" || viewer.role === "TRAINEE") {
     if (row.teacherId !== viewer.id) {
       return certificateFail(
-        "لا تملك صلاحية الوصول إلى شهادة معلم آخر",
+        "لا تملك صلاحية الوصول إلى شهادة متعلم آخر",
         "FORBIDDEN"
       );
     }
@@ -1286,6 +1326,29 @@ export async function getCertificateView(
     teacher: row.teacher,
     certificateSchoolId: row.schoolId,
   });
+
+  // OPTIONAL General Manager ADDITIONAL signature — DYNAMIC (render-time)
+  // resolution. The certificate's owning school decides at THIS read:
+  //   TEACHER certificates → the school's CURRENT
+  //     showGeneralManagerOnCertificates setting + CURRENT active
+  //     SCHOOL_MANAGER (resolveSchoolGeneralManager — same-school fence,
+  //     deterministic earliest-created). The issuance-time snapshot
+  //     (row.generalManagerSignatoryName) is AUDIT-ONLY and never read
+  //     for display — toggling the setting retroactively adds/removes
+  //     the GM block on EVERY teacher certificate of the school (old and
+  //     new) without rewriting a single row or running any backfill.
+  //   ADMIN_TRAINEE certificates → ALWAYS resolved (the switch is forced
+  //     true): the dedicated trainee design REQUIRES the General Manager
+  //     signature, and the school's teacher-certificate setting must
+  //     never remove it. Setting on + no active GM → explicit null (the
+  //     sheet renders the administrative placeholder, never a fallback).
+  const generalManagerSettingEnabled =
+    row.learnerType === "ADMIN_TRAINEE"
+      ? true
+      : row.school.showGeneralManagerOnCertificates === true;
+  const generalManager = generalManagerSettingEnabled
+    ? await resolveSchoolGeneralManager(row.schoolId)
+    : null;
 
   return {
     ok: true,
@@ -1334,11 +1397,17 @@ export async function getCertificateView(
       issuerRoleLabel: row.issuerRoleLabel,
       schoolSignatoryName: row.schoolSignatoryName,
       schoolSignatoryTitle: row.schoolSignatoryTitle,
-      // The issuance-time GM snapshot — every output path (sheet, print,
-      // verification) renders THIS frozen value, so toggling the school
-      // setting later never rewrites a historical certificate.
-      generalManagerSignatoryName: row.generalManagerSignatoryName,
-      generalManagerSignatoryTitle: row.generalManagerSignatoryTitle,
+      // DYNAMIC GM signature (see the resolution above) — identical on
+      // every output path because they all flow through this view or
+      // resolve through the same resolver on the verification page.
+      generalManagerSettingEnabled,
+      generalManagerSignatoryName: generalManager?.name ?? null,
+      generalManagerSignatoryTitle: generalManager?.title ?? null,
+      // Learner-type snapshot + TRAINER signature snapshot — the
+      // template switch and the trainee sheet's trainer column.
+      learnerType: row.learnerType,
+      trainerName: row.trainerName,
+      trainerTitle: row.trainerTitle,
       revocation,
       snapshot: parseSnapshot(row.criteriaSnapshotJson),
       events: row.events.map((event) => ({
@@ -1587,4 +1656,4 @@ async function countEligibleAwaiting(schoolId: string): Promise<number> {
     if (allPassed) awaiting += 1;
   }
   return awaiting;
-}
+}      

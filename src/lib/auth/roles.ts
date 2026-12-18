@@ -10,6 +10,14 @@
 /* back to raw English keys. BRANCH_MANAGER (multi-branch feature) is   */
 /* the manager of ONE branch: branch-scoped read/monitor capabilities   */
 /* only — never branch management, never school-wide settings.          */
+/*                                                                      */
+/* TRAINEE (administrative trainees) is a pure LEARNER role — the       */
+/* authorization identity of the متدرب إداري learner category           */
+/* (User.learnerCategory = "ADMIN_TRAINEE"). It grants exactly the      */
+/* academy learner surfaces (catalog / lessons / exams / own            */
+/* certificates) and NEVER any administrative capability: every         */
+/* capability predicate below and every service-side role check keeps   */
+/* failing closed for it.                                               */
 /* ------------------------------------------------------------------ */
 
 export const ROLE_KEYS = [
@@ -21,6 +29,7 @@ export const ROLE_KEYS = [
   "EDUCATIONAL_DEPUTY",
   "EDUCATIONAL_SUPERVISOR",
   "TEACHER",
+  "TRAINEE",
 ] as const;
 
 export type Role = (typeof ROLE_KEYS)[number];
@@ -41,6 +50,7 @@ export const ROLE_LABELS: Record<Role, string> = {
   EDUCATIONAL_DEPUTY: "الوكيل التعليمي",
   EDUCATIONAL_SUPERVISOR: "المشرف التربوي",
   TEACHER: "معلم",
+  TRAINEE: "متدرب إداري",
 };
 
 export function roleLabel(role: string): string {
@@ -143,6 +153,7 @@ const NAV_ROLES: Record<string, Role[]> = {
     "EDUCATIONAL_DEPUTY",
     "EDUCATIONAL_SUPERVISOR",
     "TEACHER",
+    "TRAINEE",
   ],
   // Platform + school administration. SCHOOL_MANAGER deliberately NOT
   // listed: the platform-wide schools directory is out of its scope —
@@ -208,7 +219,13 @@ const NAV_ROLES: Record<string, Role[]> = {
     "SCHOOL_MANAGER",
     "EDUCATIONAL_DEPUTY",
     "TEACHER",
+    "TRAINEE",
   ],
+  // Administrative trainees — the dedicated learner dashboard (/trainee):
+  // available courses, own courses, completions, own certificates and
+  // own progress. No teacher records, no growth, no assignments, no
+  // administrative modules — every other module stays closed server-side.
+  "trainee-dashboard": ["TRAINEE"],
   // Phase 7 — assignments: managers run them; supervisor sees a
   // read-only register of what targets their assigned teachers;
   // SUPER_ADMIN sees a platform-wide read-only register

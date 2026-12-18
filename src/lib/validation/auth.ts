@@ -90,6 +90,34 @@ export const teacherRegistrationSchema = z
 
 export type TeacherRegistrationInput = z.infer<typeof teacherRegistrationSchema>;
 
+/* ------------- Administrative trainee self-registration ------------- */
+
+/**
+ * Self-registration payload for ADMINISTRATIVE TRAINEES (متدرب إداري)
+ * through the SAME school-specific link. Deliberately NO stage/subject
+ * (a trainee has no teacher profile) and no branch/supervisor/manager
+ * fields — the trainee is a pure learner attached to exactly one school.
+ */
+export const traineeRegistrationSchema = z
+  .object({
+    /** Same server-side token resolution as the teacher flow. */
+    token: z
+      .string({ message: "رابط التسجيل غير صالح" })
+      .trim()
+      .min(1, "رابط التسجيل غير صالح")
+      .max(128, "رابط التسجيل غير صالح"),
+    name: nameField,
+    email: emailField,
+    password: passwordField,
+    confirmPassword: z.string({ message: "تأكيد كلمة المرور مطلوب" }),
+  })
+  .refine((data) => data.password === data.confirmPassword, {
+    message: "كلمتا المرور غير متطابقتين",
+    path: ["confirmPassword"],
+  });
+
+export type TraineeRegistrationInput = z.infer<typeof traineeRegistrationSchema>;
+
 /* --------------------------- Password reset ----------------------- */
 
 export const forgotPasswordSchema = z.object({ email: emailField });

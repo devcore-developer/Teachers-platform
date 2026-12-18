@@ -1396,8 +1396,13 @@ export async function startAttempt(
   viewer: ViewerIdentity,
   assessmentId: string
 ): Promise<AssessmentResult<StartAttemptOutcome>> {
-  if (viewer.role !== "TEACHER") {
-    return assessmentFail("بدء المحاولات متاح للمعلمين فقط", "FORBIDDEN");
+  // TEACHER and TRAINEE (administrative trainee) learners take exams;
+  // every administrative role is rejected.
+  if (viewer.role !== "TEACHER" && viewer.role !== "TRAINEE") {
+    return assessmentFail(
+      "بدء المحاولات متاح للمعلمين والمتدربين الإداريين فقط",
+      "FORBIDDEN"
+    );
   }
 
   const assessment = await db.assessment.findUnique({

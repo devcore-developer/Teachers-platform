@@ -191,7 +191,12 @@ export async function supervisorTrainingGateError(
   viewer: ViewerIdentity,
   course: SupervisorGateCourseRef
 ): Promise<{ message: string } | null> {
-  if (viewer.role !== "TEACHER") return null;
+  // TEACHER and TRAINEE (administrative trainee) learners are fenced
+  // identically; the administrative trio and supervisors preview and
+  // manage freely. Trainees hold no supervisor assignment by design, so
+  // a supervisor-authored course stays closed for them exactly like for
+  // an unassigned teacher.
+  if (viewer.role !== "TEACHER" && viewer.role !== "TRAINEE") return null;
   if (!course.createdBy || course.createdBy.role !== "EDUCATIONAL_SUPERVISOR") {
     return null;
   }

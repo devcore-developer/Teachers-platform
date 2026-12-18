@@ -35,6 +35,7 @@ import {
   formatIssueDate,
 } from "@/app/certificates/ui";
 import { CertificateSheet } from "@/app/certificates/certificate-sheet";
+import { TraineeCertificateSheet } from "@/app/certificates/trainee-certificate-sheet";
 import { PrintButton } from "@/app/certificates/print-button";
 import { RevokeForm } from "@/app/certificates/revoke-form";
 
@@ -68,7 +69,14 @@ export default async function CertificateViewPage({
   const canRevoke =
     user.role === "DEVELOPMENT_OFFICE_MANAGER" ||
     user.role === "SCHOOL_MANAGER";
-  const isOwner = user.role === "TEACHER" && user.id === view.teacherId;
+  // Owner view for BOTH learner categories (TEACHER + TRAINEE).
+  const isOwner =
+    (user.role === "TEACHER" || user.role === "TRAINEE") &&
+    user.id === view.teacherId;
+  // TEMPLATE SELECTION — by the certificate's learner-type SNAPSHOT (the
+  // row), never by the URL or a client choice: a trainee certificate
+  // NEVER renders through the teacher template and vice versa.
+  const isTraineeCertificate = view.learnerType === "ADMIN_TRAINEE";
 
   return (
     <div id="certificate-page-root">
@@ -108,7 +116,8 @@ export default async function CertificateViewPage({
       <div className="no-print mb-6 flex flex-wrap items-center gap-3">
         <EffectiveStatusBadge status={view.effectiveStatus} />
         <span className="text-xs text-slate-500">
-          المعلم: <strong className="text-slate-700">{view.teacherName}</strong>
+          {isTraineeCertificate ? "المتدرب:" : "المعلم:"}{" "}
+          <strong className="text-slate-700">{view.teacherName}</strong>
         </span>
         {view.contentTitle ? (
           <span className="text-xs text-slate-500">
@@ -117,9 +126,15 @@ export default async function CertificateViewPage({
         ) : null}
       </div>
 
-      {/* printable sheet — the ONLY element kept in the print flow */}
+      {/* printable sheet — the ONLY element kept in the print flow.
+          Template picked from the certificate's OWN learner-type
+          snapshot: trainee design vs teacher design. */}
       <section id="certificate-print-section">
-        <CertificateSheet view={view} qrDataUrl={qr} verifyUrl={verifyUrl} />
+        {isTraineeCertificate ? (
+          <TraineeCertificateSheet view={view} qrDataUrl={qr} verifyUrl={verifyUrl} />
+        ) : (
+          <CertificateSheet view={view} qrDataUrl={qr} verifyUrl={verifyUrl} />
+        )}
       </section>
 
       {/* dedicated print stylesheet — scoped to this page. Removes the
@@ -236,27 +251,52 @@ export default async function CertificateViewPage({
                 ) : null}
               </dd>
             </div>
-            {/* Part 3 — the school-management signature printed on the
-                sheet is the teacher's ACTUAL Branch Manager — the one
-                assigned DIRECTLY to the teacher (never the General
-                Manager, never any other manager). */}
-            <div className="flex justify-between gap-4">
-              <dt className="text-slate-500">إمضاء إدارة المدرسة (مدير الفرع)</dt>
-              <dd className="font-medium text-slate-700">
-                {view.branchManagerName ?? "غير محدد — لم يُسند مدير فرع للمعلم"}
-              </dd>
-            </div>
-            {/* Optional General Manager ADDITIONAL signature — the frozen
-                issuance-time snapshot; rendered ONLY when the certificate
-                carries one (school opt-in at issuance time). */}
-            {view.generalManagerSignatoryName ? (
+            {/* TEACHER certificate — the school-management signature is
+                the teacher's ACTUAL Branch Manager (assigned DIRECTLY to
+                the teacher; never the GM, never any other manager).
+                TRAINEE certificates have NO Branch Manager row — their
+                signatories are the trainer + the General Manager. */}
+            {isTraineeCertificate ? (
               <div className="flex justify-between gap-4">
-                <dt className="text-slate-500">توقيع إضافي — المدير العام</dt>
+                <dt className="text-slate-500">المدرب</dt>
                 <dd className="font-medium text-slate-700">
-                  {view.generalManagerSignatoryName}
-                  {view.generalManagerSignatoryTitle
-                    ? ` (${view.generalManagerSignatoryTitle})`
-                    : ""}
+                  {view.trainerName ?? "لا يتوفر اسم المدرب"}
+                </dd>
+              </div>
+            ) : (
+              <div className="flex justify-between gap-4">
+                <dt className="text-slate-500">إمضاء إدارة المدرسة (مدير الفرع)</dt>
+                <dd className="font-medium text-slate-700">
+                  {view.branchManagerName ?? "غير محدد — لم يُسند مدير فرع للمعلم"}
+                </dd>
+              </div>
+            )}
+            {/* General Manager signature — DYNAMIC. TEACHER certificates:
+                the owning school's CURRENT setting decides (school opt-in)
+                and the signer is the school's CURRENT active GM; when the
+                setting is on but no GM is assigned, the row shows the
+                administrative warning instead of a wrong name.
+                TRAINEE certificates: ALWAYS required — the row renders
+                regardless of the school's teacher-certificate setting. */}
+            {view.generalManagerSettingEnabled ? (
+              <div className="flex justify-between gap-4">
+                <dt className="text-slate-500">
+                  {isTraineeCertificate ? "التوقيع — المدير العام" : "توقيع إضافي — المدير العام"}
+                </dt>
+                <dd className="font-medium text-slate-700">
+                  {view.generalManagerSignatoryName ? (
+                    <>
+                      {view.generalManagerSignatoryName}
+                      {view.generalManagerSignatoryTitle
+                        ? ` (${view.generalManagerSignatoryTitle})`
+                        : ""}
+                    </>
+                  ) : (
+                    <span className="text-amber-700">
+                      لا يوجد «مدير عام» نشط لهذه المدرسة حاليًا؛ يظهر
+                      التوقيع فور إسناد مدير عام
+                    </span>
+                  )}
                 </dd>
               </div>
             ) : null}

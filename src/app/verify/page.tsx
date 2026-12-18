@@ -2,7 +2,10 @@ import { Prisma } from "@prisma/client";
 
 import { PLATFORM_NAME_AR } from "@/config/certificates";
 import { db } from "@/lib/db";
-import { resolveTeacherBranchSignatory } from "@/lib/certificates/signatory";
+import {
+  resolveSchoolGeneralManager,
+  resolveTeacherBranchSignatory,
+} from "@/lib/certificates/signatory";
 import { VerifyForm } from "./verify-form";
 
 /**
@@ -38,10 +41,18 @@ interface VerifiedCertificate {
   issuedAt: Date;
   status: string;
   expiresAt: Date | null;
+  /** Learner-type SNAPSHOT — decides which signatory set renders:
+   *  TEACHER (BM «مدير المدرسة» + optional GM) | ADMIN_TRAINEE (trainer
+   *  + GM). Chosen from the certificate row, never from the URL. */
+  learnerType: string;
   signatoryName: string | null;
   signatoryTitle: string | null;
-  /** Optional General Manager ADDITIONAL signature — the frozen
-   * issuance-time snapshot (rendered ONLY when present). */
+  /** TRAINER signature snapshot (ADMIN_TRAINEE certificates only). */
+  trainerName: string | null;
+  trainerTitle: string | null;
+  /** Optional General Manager ADDITIONAL signature — resolved
+   * DYNAMICALLY from the issuing school's CURRENT setting + CURRENT
+   * active SCHOOL_MANAGER (rendered ONLY when present). */
   gmSignatoryName: string | null;
   gmSignatoryTitle: string | null;
   /** Issuing-school identity for the branded result card. */
@@ -65,14 +76,22 @@ async function lookup(query: string): Promise<VerifiedCertificate | null> {
       teacherId: true,
       schoolId: true,
       holderName: true,
-      // Optional General Manager ADDITIONAL signature snapshot — read
-      // straight from the issuance-time record (never resolved live, so
-      // a historical certificate always verifies with its original set
-      // of signatories).
-      generalManagerSignatoryName: true,
-      generalManagerSignatoryTitle: true,
+      // TEMPLATE/type switch + trainer snapshot (trainee certificates).
+      learnerType: true,
+      trainerName: true,
+      trainerTitle: true,
       teacher: { select: { name: true } },
-      school: { select: { nameAr: true, brandColor: true, logoUrl: true } },
+      // The DYNAMIC GM switch lives on the certificate's owning school —
+      // the CURRENT setting is read at lookup time (the issuance snapshot
+      // on the row is audit-only and is deliberately NOT selected here).
+      school: {
+        select: {
+          nameAr: true,
+          brandColor: true,
+          logoUrl: true,
+          showGeneralManagerOnCertificates: true,
+        },
+      },
       course: { select: { titleAr: true, estimatedHours: true } },
       program: { select: { nameAr: true } },
     },
@@ -82,14 +101,35 @@ async function lookup(query: string): Promise<VerifiedCertificate | null> {
   // Signature = the teacher's DIRECTLY assigned Branch Manager through
   // the SAME single rule used by the printed sheet and the issuance
   // gate (validated: active BRANCH_MANAGER of the teacher's own school,
-  // title «مدير المدرسة»). The General Manager snapshot is NEVER printed
-  // here as a substitute — it renders ONLY as the separate additional
-  // signature below, from the frozen issuance-time snapshot; when the
-  // teacher's account was PERMANENTLY deleted (teacherId nulled) or no
-  // valid Branch Manager exists, the signature stays explicitly null and
-  // the card degrades honestly.
-  const signatory = row.teacherId
-    ? await resolveTeacherBranchSignatory(row.teacherId, row.schoolId)
+  // title «مدير المدرسة»). TEACHER certificates only — a trainee
+  // certificate carries NO Branch Manager signature (its signatories
+  // are the trainer snapshot + the General Manager). The GM is NEVER
+  // printed here as a substitute; when the holder's account was
+  // PERMANENTLY deleted (teacherId nulled) or no valid Branch Manager
+  // exists, the signature stays explicitly null and the card degrades
+  // honestly.
+  const signatory =
+    row.learnerType === "ADMIN_TRAINEE"
+      ? null
+      : row.teacherId
+        ? await resolveTeacherBranchSignatory(row.teacherId, row.schoolId)
+        : null;
+
+  // Optional General Manager ADDITIONAL signature — DYNAMIC, the SAME
+  // rule as the printed sheet and the details page. TEACHER
+  // certificates: the owning school's CURRENT
+  // showGeneralManagerOnCertificates setting decides. ADMIN_TRAINEE
+  // certificates: ALWAYS resolved — the dedicated trainee design
+  // requires the GM signature, and the school's teacher-certificate
+  // setting never removes it. The signer is always that school's
+  // CURRENT active SCHOOL_MANAGER (never another school's, never a
+  // fallback role); the stored issuance snapshot is audit-only.
+  const gmSettingEnabled =
+    row.learnerType === "ADMIN_TRAINEE"
+      ? true
+      : row.school.showGeneralManagerOnCertificates === true;
+  const gm = gmSettingEnabled
+    ? await resolveSchoolGeneralManager(row.schoolId)
     : null;
 
   return {
@@ -106,8 +146,11 @@ async function lookup(query: string): Promise<VerifiedCertificate | null> {
     expiresAt: row.expiresAt,
     signatoryName: signatory?.name ?? null,
     signatoryTitle: signatory?.title ?? null,
-    gmSignatoryName: row.generalManagerSignatoryName,
-    gmSignatoryTitle: row.generalManagerSignatoryTitle,
+    learnerType: row.learnerType,
+    trainerName: row.trainerName,
+    trainerTitle: row.trainerTitle,
+    gmSignatoryName: gm?.name ?? null,
+    gmSignatoryTitle: gm?.title ?? null,
     brandColor: row.school.brandColor,
     logoUrl: row.school.logoUrl,
   };
@@ -194,10 +237,7 @@ export default async function VerifyPage({
                       ? "شهادة مُلغاة — لم تعد سارية"
                       : "شهادة منتهية الصلاحية"}
                 </div>
-                <div
-                  className="flex items-center gap-3 border-b px-5 py-3"
-                  style={{ borderColor: `${result.brandColor}33` }}
-                >
+                <div className="flex items-center gap-3 border-b px-5 py-3" style={{ borderColor: `${result.brandColor}33` }}>
                   {result.logoUrl ? (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img
@@ -215,6 +255,17 @@ export default async function VerifyPage({
                       الجهة المانحة لهذه الشهادة
                     </p>
                   </div>
+                  <span
+                    className={`ms-auto rounded-full px-2.5 py-1 text-[10px] font-extrabold ${
+                      result.learnerType === "ADMIN_TRAINEE"
+                        ? "bg-emerald-50 text-emerald-700"
+                        : "bg-slate-100 text-slate-600"
+                    }`}
+                  >
+                    {result.learnerType === "ADMIN_TRAINEE"
+                      ? "شهادة متدرب إداري"
+                      : "شهادة معلم"}
+                  </span>
                 </div>
                 <dl className="grid grid-cols-1 gap-x-6 gap-y-3 p-5 text-sm sm:grid-cols-2">
                   <div>
@@ -251,19 +302,33 @@ export default async function VerifyPage({
                       {result.issuedAt.toLocaleDateString("ar-SA")}
                     </dd>
                   </div>
-                  {result.signatoryName && (
+                  {result.learnerType === "ADMIN_TRAINEE" ? (
                     <div className="sm:col-span-2">
-                      <dt className="text-xs font-semibold text-slate-400">توقيع المدرسة</dt>
+                      <dt className="text-xs font-semibold text-slate-400">المدرب</dt>
                       <dd className="mt-0.5 font-semibold text-slate-800">
-                        {result.signatoryName}
-                        {result.signatoryTitle ? ` — ${result.signatoryTitle}` : ""}
+                        {result.trainerName ?? "لا يتوفر اسم المدرب"}
+                        {result.trainerName && result.trainerTitle
+                          ? ` — ${result.trainerTitle}`
+                          : ""}
                       </dd>
                     </div>
+                  ) : (
+                    result.signatoryName && (
+                      <div className="sm:col-span-2">
+                        <dt className="text-xs font-semibold text-slate-400">توقيع المدرسة</dt>
+                        <dd className="mt-0.5 font-semibold text-slate-800">
+                          {result.signatoryName}
+                          {result.signatoryTitle ? ` — ${result.signatoryTitle}` : ""}
+                        </dd>
+                      </div>
+                    )
                   )}
                   {result.gmSignatoryName && (
                     <div className="sm:col-span-2">
                       <dt className="text-xs font-semibold text-slate-400">
-                        توقيع إضافي — المدير العام
+                        {result.learnerType === "ADMIN_TRAINEE"
+                          ? "التوقيع — المدير العام"
+                          : "توقيع إضافي — المدير العام"}
                       </dt>
                       <dd className="mt-0.5 font-semibold text-slate-800">
                         {result.gmSignatoryName}

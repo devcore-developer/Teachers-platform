@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import {
   ArrowLeft,
   CalendarDays,
@@ -293,6 +294,13 @@ export default async function HomePage() {
 
   if (user.role === "EDUCATIONAL_SUPERVISOR") {
     return <SupervisorDashboardSection />;
+  }
+
+  // Administrative trainee — straight to the dedicated learner dashboard:
+  // never the teacher RoleDashboard (no growth, no assignments, no
+  // teacher analytics — the trainee category is a pure learner).
+  if (user.role === "TRAINEE") {
+    redirect("/trainee");
   }
 
   // IT coordinator — the coordinator's own dashboard (previously this

@@ -21,8 +21,9 @@ generator client {
 }
 
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_DATABASE_URL")
 }
 
 /**
@@ -175,6 +176,20 @@ model User {
   /// bcrypt hash — plaintext passwords are never stored or logged.
   passwordHash      String
   role              String
+  /**
+   * Administrative-trainees feature — LEARNER CATEGORY (conceptually
+   * separate from the auth `role` above). Canonical keys:
+   *   TEACHER       — every existing/historical row (default) and every
+   *                   teacher account; no behavior change whatsoever.
+   *   ADMIN_TRAINEE — a non-teaching administrative employee registered
+   *                   as a training learner (متدرب إداري): no teacher
+   *                   profile, no Educational Supervisor, no Branch
+   *                   Manager, no branch assignment, never counted in
+   *                   teacher workflows or teacher statistics.
+   * Invariant enforced at registration: role "TRAINEE" ⇔ category
+   * "ADMIN_TRAINEE". The default keeps every existing user a teacher.
+   */
+  learnerCategory   String    @default("TEACHER")
   /**
    * Owning school tenant. Null for SUPER_ADMIN (platform-level).
    */
@@ -1137,6 +1152,25 @@ model RubricScore {
   @@unique([submissionId, criterionId])
   @@map("rubric_scores")
 }
+
+// ─────────────────────────────────────────────────────────────────
+// Phase 8 — Certificates & professional growth.
+// Certificates are ALWAYS school-owned (schoolId NOT NULL): a
+// certificate records that ONE teacher of THIS school satisfied the
+// completion requirements of a course/program, per the SAME rules the
+// server-side eligibility engine enforces at issuance time.
+//
+// Status model: ISSUED | REVOKED persisted. Expiration is DERIVED
+// from expiresAt (never a stored status), so a certificate can never
+// be simultaneously revoked and expired.
+//
+// Duplicate prevention: unique (teacherId, courseId) and
+// (teacherId, programId) at the DB level — one completion
+// certificate per teacher per qualifying content. Rows remain after
+// revocation (audit-first), so a revoked certificate still blocks
+// accidental re-issuance.
+// ─────────────────────────────────────────────────────────────────
+
 model Certificate {
   id       String @id @default(cuid())
   /// Owning school tenant (the ISSUING school — never null).
@@ -1209,6 +1243,27 @@ model Certificate {
   /// toggling the school setting later never rewrites these fields.
   generalManagerSignatoryName  String?
   generalManagerSignatoryTitle String?
+  /// Learner-type SNAPSHOT deciding which certificate template renders
+  /// this record EVERYWHERE (details/preview, print/PDF, public
+  /// verification) — never the URL or a client-provided choice.
+  /// Canonical keys:
+  ///   TEACHER       — the existing teacher certificate design; the
+  ///                   default for every historical row, whose template
+  ///                   and signatory semantics stay untouched.
+  ///   ADMIN_TRAINEE — the dedicated administrative-trainee design
+  ///                   (trainer + General Manager signatures, separate
+  ///                   emerald/teal visual identity).
+  learnerType String @default("TEACHER")
+  /// TRAINER signature snapshot for ADMIN_TRAINEE certificates — the
+  /// display name of the user who CREATED the course (course.createdById)
+  /// captured at issuance time. Null for teacher certificates (they have
+  /// no trainer signature) and when no valid course creator existed at
+  /// issuance (issuance is BLOCKED instead of fabricating a name — the
+  /// completion stands and issuance completes when a trainer exists).
+  trainerName  String?
+  /// Printed title beneath the trainer name («المدرب»). Null = no
+  /// trainer signature on this certificate.
+  trainerTitle String?
   /// Historical snapshot of the CERTIFIED TEACHER's display name at
   /// issuance time — the certificate stays fully verifiable after the
   /// account row is PERMANENTLY deleted (teacher FK nulled by SetNull).

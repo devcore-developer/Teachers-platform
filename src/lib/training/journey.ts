@@ -205,7 +205,13 @@ export async function computeCourseJourney(
     return { ok: false, message: statusResult.message };
   }
   const status = statusResult.data;
-  const isTeacher = viewer.role === "TEACHER";
+  // Journey learner semantics — TEACHER and TRAINEE (administrative
+  // trainee) get the IDENTICAL interactive journey (start/resume exam
+  // attempts, live attempt serving). The view field keeps its legacy
+  // name `isTeacher` for the existing client components; it now means
+  // "interactive learner category".
+  const isLearner = viewer.role === "TEACHER" || viewer.role === "TRAINEE";
+  const isTrainee = viewer.role === "TRAINEE";
   const now = Date.now();
 
   /* ------------------ Stage 1 — محتوى الدورة --------------------- */
@@ -322,11 +328,11 @@ export async function computeCourseJourney(
     } else if (!lessonsUnlocked) {
       startBlockReason = `أكمل دروس الدورة أولًا — أنجزت ${completedLessons} من ${totalLessons} درسًا (${contentPercent}%)`;
     } else {
-      canStart = isTeacher;
+      canStart = isLearner;
     }
 
     let activeAttempt: JourneyExamRow["activeAttempt"] = null;
-    if (live && isTeacher) {
+    if (live && isLearner) {
       const questions = await db.assessmentQuestion.findMany({
         where: { assessmentId: row.id },
         orderBy: { orderIndex: "asc" },
@@ -472,8 +478,9 @@ export async function computeCourseJourney(
         titleAr: "المرحلة الثالثة: الشهادة",
         state: "in_progress",
         percent: 50,
-        detailAr:
-          "تم تسجيل إتمام الدورة — شهادتك تنتظر توقيع مدير المدرسة وستُصدر تلقائيًا بمجرد توفّر الموقّع.",
+        detailAr: isTrainee
+          ? "تم تسجيل إتمام الدورة — شهادتك تنتظر اكتمال بيانات الاعتماد (المدرب والمدير العام) وستُصدر تلقائيًا بمجرد توافرهما."
+          : "تم تسجيل إتمام الدورة — شهادتك تنتظر توقيع مدير المدرسة وستُصدر تلقائيًا بمجرد توفّر الموقّع.",
         lockReason: null,
       };
     }
@@ -497,6 +504,20 @@ export async function computeCourseJourney(
   const impactSubmitted = impact?.submitted === true;
 
   const impactStage: JourneyStage = (() => {
+    if (isTrainee && completion) {
+      // Impact surveys are a TEACHER-only workflow (teacher practice
+      // improvement) — the administrative trainee journey ends at the
+      // certificate, and the stage closes honestly.
+      return {
+        key: "impact",
+        titleAr: "المرحلة الرابعة: قياس الأثر",
+        state: "completed",
+        percent: 100,
+        detailAr:
+          "أدوات قياس الأثر مخصصة للمعلمين — متطلبات المتدرب الإداري مكتملة مع إتمام الدورة.",
+        lockReason: null,
+      };
+    }
     if (!completion) {
       return {
         key: "impact",
@@ -552,7 +573,9 @@ export async function computeCourseJourney(
     ok: true,
     data: {
       courseId,
-      isTeacher,
+      // Legacy field name kept for the existing client components — the
+      // value now means "interactive learner" (TEACHER or TRAINEE).
+      isTeacher: isLearner,
       overallPercent,
       stages: [contentStage, examStage, certificateStage, impactStage],
       exams,
@@ -561,7 +584,9 @@ export async function computeCourseJourney(
         href: certificateHref,
         pendingReason:
           completion && !certificateId
-            ? "تنتظر الشهادة توقيع مدير المدرسة — ستُصدر تلقائيًا بمجرد توفّر الموقّع."
+            ? isTrainee
+              ? "تنتظر الشهادة اكتمال بيانات الاعتماد (المدرب والمدير العام) — ستُصدر تلقائيًا بمجرد توافرهما."
+              : "تنتظر الشهادة توقيع مدير المدرسة — ستُصدر تلقائيًا بمجرد توفّر الموقّع."
             : null,
       },
       impact: {

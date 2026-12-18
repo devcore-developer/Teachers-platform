@@ -15,7 +15,13 @@ import {
 /** Rows per page for the user directory (server-enforced). */
 export const USERS_PAGE_SIZE = 10;
 
-/** Roles that can be filtered on in the directory (all eight). */
+/**
+ * Roles that can be filtered on in the directory (all nine). TRAINEE
+ * (administrative trainee) is listed for VIEW/FILTER only — it is
+ * deliberately NOT part of STAFF_CREATABLE_ROLES: trainee accounts come
+ * exclusively through the school self-registration link, never through
+ * the staff-account creation flow.
+ */
 export const DIRECTORY_ROLE_FILTER = [
   "SUPER_ADMIN",
   "DEVELOPMENT_OFFICE_MANAGER",
@@ -25,6 +31,7 @@ export const DIRECTORY_ROLE_FILTER = [
   "EDUCATIONAL_DEPUTY",
   "EDUCATIONAL_SUPERVISOR",
   "TEACHER",
+  "TRAINEE",
 ] as const;
 
 /**

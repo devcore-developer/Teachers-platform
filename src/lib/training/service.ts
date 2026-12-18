@@ -817,15 +817,18 @@ export async function listPublishedCourses(
   const visibility = publishedVisibilityWhere(viewer);
   const where: Prisma.CourseWhereInput = { ...visibility };
 
-  // Supervisor-training gate (IT assignment rule): TEACHER viewers see
-  // supervisor-authored courses ONLY from their CURRENTLY assigned
-  // supervisor — office-manager/school-manager/platform courses stay
-  // open. One extra indexed read for the assignment; the supervisor
+  // Supervisor-training gate (IT assignment rule): TEACHER **and
+  // TRAINEE (administrative trainee)** viewers see supervisor-authored
+  // courses ONLY from their CURRENTLY assigned supervisor — office-
+  // manager/school-manager/platform courses stay open. Trainees have no
+  // supervisor assignment by design, so their catalog honestly shows no
+  // supervisor-authored trainings (same semantics as an unassigned
+  // teacher). One extra indexed read for the assignment; the supervisor
   // filter runs INSIDE this same catalog query (no per-row gating,
   // no N+1), and it always reflects the assignment as of NOW, so an
   // assign/transfer/remove by the IT coordinator updates the catalog
   // on the very next request.
-  if (viewer.role === "TEACHER") {
+  if (viewer.role === "TEACHER" || viewer.role === "TRAINEE") {
     const assignedSupervisorId = await assignedSupervisorIdFor(viewer.id);
     where.AND = [
       {
@@ -1077,8 +1080,14 @@ export async function enrollTeacher(
   const parsed = enrollSchema.safeParse(raw);
   if (!parsed.success) return validationFail(parsed.error);
 
-  if (viewer.role !== "TEACHER") {
-    return fail("التسجيل في الدورات متاح للمعلمين فقط", "FORBIDDEN");
+  // TEACHER and TRAINEE (administrative trainee) learners enroll under
+  // the exact same visibility + supervisor-gate rules; every
+  // administrative role is rejected.
+  if (viewer.role !== "TEACHER" && viewer.role !== "TRAINEE") {
+    return fail(
+      "التسجيل في الدورات متاح للمعلمين والمتدربين الإداريين فقط",
+      "FORBIDDEN"
+    );
   }
 
   const course = await db.course.findUnique({

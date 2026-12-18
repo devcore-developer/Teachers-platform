@@ -11,6 +11,7 @@ import {
 } from "@/lib/auth/session";
 import {
   authenticateCredentials,
+  registerAdminTrainee,
   registerTeacher,
   requestPasswordReset,
   resetPassword,
@@ -100,25 +101,47 @@ export async function logoutAction(): Promise<void> {
   redirect("/login");
 }
 
-/* ------------------------ Teacher registration -------------------- */
+/* ------------------------ Registration (learner choice) ------------ */
 
+/**
+ * Single registration action for BOTH learner categories offered on the
+ * school link. The chosen category is a convenience routing hint only —
+ * the server re-validates everything and the account identity (role +
+ * learner category) is assigned exclusively by the service layer:
+ *   "TEACHER" (default/missing) -> registerTeacher (unchanged flow)
+ *   "ADMIN_TRAINEE"             -> registerAdminTrainee
+ */
 export async function registerAction(
   _prevState: AuthFormState | null,
   formData: FormData
 ): Promise<AuthFormState> {
-  const result = await registerTeacher(
-    {
-      token: String(formData.get("token") ?? ""),
-      name: String(formData.get("name") ?? ""),
-      email: String(formData.get("email") ?? ""),
-      password: String(formData.get("password") ?? ""),
-      confirmPassword: String(formData.get("confirmPassword") ?? ""),
-      branchId: String(formData.get("branchId") ?? ""),
-      stage: String(formData.get("stage") ?? ""),
-      subject: String(formData.get("subject") ?? ""),
-    },
-    { appBaseUrl: await appBaseUrl() }
-  );
+  const learnerCategory = String(formData.get("learnerCategory") ?? "");
+
+  const result =
+    learnerCategory === "ADMIN_TRAINEE"
+      ? await registerAdminTrainee(
+          {
+            token: String(formData.get("token") ?? ""),
+            name: String(formData.get("name") ?? ""),
+            email: String(formData.get("email") ?? ""),
+            password: String(formData.get("password") ?? ""),
+            confirmPassword: String(formData.get("confirmPassword") ?? ""),
+          },
+          { appBaseUrl: await appBaseUrl() }
+        )
+      : await registerTeacher(
+          {
+            token: String(formData.get("token") ?? ""),
+            name: String(formData.get("name") ?? ""),
+            email: String(formData.get("email") ?? ""),
+            password: String(formData.get("password") ?? ""),
+            confirmPassword: String(formData.get("confirmPassword") ?? ""),
+            branchId: String(formData.get("branchId") ?? ""),
+            stage: String(formData.get("stage") ?? ""),
+            subject: String(formData.get("subject") ?? ""),
+          },
+          { appBaseUrl: await appBaseUrl() }
+        );
 
   if (!result.ok) {
     return {

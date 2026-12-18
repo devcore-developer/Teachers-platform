@@ -8,6 +8,7 @@ import {
   IDENTIFIER_GENERATION_ATTEMPTS,
   PLATFORM_NAME_AR,
 } from "@/config/certificates";
+import { TRAINEE_TRAINER_TITLE_AR } from "@/config/trainee";
 import {
   resolveSchoolGeneralManager,
   resolveTeacherBranchSignatory,
@@ -42,6 +43,11 @@ const CERT_TITLE_PREFIX = "شهادة إتمام دورة";
 const CERT_DESCRIPTION =
   `أتمّ المعلم متطلبات الدورة التدريبية كاملة (الدروس والتقييمات) وفق ` +
   `سجلات التعلّم في منصة ${PLATFORM_NAME_AR} — إصدار آلي عند استيفاء المتطلبات.`;
+/** Trainee-certificate fixed document wording (dedicated design). */
+const TRAINEE_CERT_TITLE_PREFIX = "شهادة إتمام تدريب";
+const TRAINEE_CERT_DESCRIPTION =
+  `أتمّ المتدرب الإداري متطلبات الدورة التدريبية كاملة (الدروس والتقييمات) ` +
+  `وفق سجلات التعلّم في منصة ${PLATFORM_NAME_AR} — إصدار آلي عند استيفاء المتطلبات.`;
 /** Issuing-authority snapshot for system-issued certificates. */
 const AUTO_ISSUER_LABEL = "إصدار آلي — استيفاء متطلبات الدورة";
 
@@ -103,6 +109,10 @@ export async function issueCourseCompletionCertificate(
           titleEn: true,
           status: true,
           schoolId: true,
+          // TRAINEE path — the trainer signature snapshot source: the
+          // user who CREATED the course (never client-trusted).
+          createdById: true,
+          createdBy: { select: { name: true } },
           assessments: {
             where: { status: "PUBLISHED" },
             select: {
@@ -124,8 +134,17 @@ export async function issueCourseCompletionCertificate(
       };
     }
 
-    // Hard identity rules — exactly the manual issuance rules.
-    if (teacher.role !== "TEACHER" || !teacher.isActive || !teacher.schoolId) {
+    // Hard identity rules — the learner must be an ACTIVE user bound to
+    // a school holding one of the two learner roles. TEACHER keeps the
+    // exact existing semantics; TRAINEE (administrative trainee, role
+    // "TRAINEE" + learnerCategory "ADMIN_TRAINEE") follows the dedicated
+    // trainee path below. Any other role is rejected.
+    const isTrainee = teacher.role === "TRAINEE";
+    if (
+      (teacher.role !== "TEACHER" && !isTrainee) ||
+      !teacher.isActive ||
+      !teacher.schoolId
+    ) {
       return {
         certificateId: null,
         created: false,
@@ -183,18 +202,21 @@ export async function issueCourseCompletionCertificate(
       };
     }
 
-    // Signatory — the teacher's BRANCH MANAGER, resolved live through
-    // the DIRECT assignment (teacher → users.branchManagerId) and
-    // validated by the single shared rule (active BRANCH_MANAGER of the
-    // teacher's own school). Printed title stays «مدير المدرسة». No
+    // TEACHER path signatory — the teacher's BRANCH MANAGER, resolved
+    // live through the DIRECT assignment (teacher → users.branchManagerId)
+    // and validated by the single shared rule (active BRANCH_MANAGER of
+    // the teacher's own school). Printed title stays «مدير المدرسة». No
     // fallback to the General Manager, no fabrication: without a valid
-    // assignment the auto-issuance stays pending (SIGNATORY_MISSING)
-    // and completes the moment a manager is assigned to the teacher.
-    const signatory = await resolveTeacherBranchSignatory(
-      teacher.id,
-      teacher.schoolId
-    );
-    if (!signatory) {
+    // assignment the auto-issuance stays pending (SIGNATORY_MISSING).
+    //
+    // TRAINEE certificates have NO Branch Manager signature at all —
+    // their signatories are the TRAINER (course-creator snapshot) and
+    // the General Manager (gated below), exactly per the trainee
+    // certificate specification.
+    const signatory = isTrainee
+      ? null
+      : await resolveTeacherBranchSignatory(teacher.id, teacher.schoolId);
+    if (!signatory && !isTrainee) {
       return {
         certificateId: null,
         created: false,
@@ -202,20 +224,63 @@ export async function issueCourseCompletionCertificate(
       };
     }
 
-    // Optional General Manager ADDITIONAL signature — the SAME
-    // issuance-time evaluation as the manual flow: the school's
-    // showGeneralManagerOnCertificates setting decides whether the
-    // school's active SCHOOL_MANAGER is snapshotted as a SEPARATE
-    // signature. Never a substitute for the Branch Manager gate above;
-    // setting off / no active GM → explicit null (no block rendered).
-    const schoolSetting = await db.school.findUnique({
-      where: { id: teacher.schoolId },
-      select: { showGeneralManagerOnCertificates: true },
-    });
-    const generalManager =
-      schoolSetting?.showGeneralManagerOnCertificates === true
-        ? await resolveSchoolGeneralManager(teacher.schoolId)
+    // TRAINEE path — TRAINER snapshot. The trainer signature is
+    // MANDATORY on trainee certificates and resolves from the user who
+    // CREATED the course (course.createdById) — never the General
+    // Manager, never an Educational Supervisor, never a fabricated
+    // name. A missing creator (account permanently deleted → FK nulled)
+    // BLOCKS issuance explicitly (TRAINER_MISSING); the completion
+    // stands and issuance completes when a valid creator exists.
+    let trainerName: string | null = null;
+    let trainerTitle: string | null = null;
+    if (isTrainee) {
+      const trainer = course.createdById
+        ? await db.user.findUnique({
+            where: { id: course.createdById },
+            select: { name: true },
+          })
         : null;
+      if (!trainer || !trainer.name?.trim()) {
+        return {
+          certificateId: null,
+          created: false,
+          blockedReason: "TRAINER_MISSING",
+        };
+      }
+      trainerName = trainer.name;
+      trainerTitle = TRAINEE_TRAINER_TITLE_AR;
+    }
+
+    // General Manager — TEACHER path: the existing school-setting-gated
+    // AUDIT snapshot (DISPLAY stays dynamic at read time, exactly as the
+    // dynamic-GM spec mandates). TRAINEE path: the dedicated trainee
+    // design REQUIRES the General Manager signature, so issuance is
+    // GATED on a valid one (GENERAL_MANAGER_MISSING) — the school's
+    // teacher-certificate setting never removes the GM from trainee
+    // certificates, no other role is ever substituted, and no other
+    // school's GM can ever be resolved.
+    let generalManager: Awaited<ReturnType<typeof resolveSchoolGeneralManager>> =
+      null;
+    if (isTrainee) {
+      const gm = await resolveSchoolGeneralManager(teacher.schoolId);
+      if (!gm) {
+        return {
+          certificateId: null,
+          created: false,
+          blockedReason: "GENERAL_MANAGER_MISSING",
+        };
+      }
+      generalManager = gm;
+    } else {
+      const schoolSetting = await db.school.findUnique({
+        where: { id: teacher.schoolId },
+        select: { showGeneralManagerOnCertificates: true },
+      });
+      generalManager =
+        schoolSetting?.showGeneralManagerOnCertificates === true
+          ? await resolveSchoolGeneralManager(teacher.schoolId)
+          : null;
+    }
 
     const standings = course.assessments.map((assessment) => {
       const own = attempts.filter(
@@ -245,6 +310,7 @@ export async function issueCourseCompletionCertificate(
     const criteriaSnapshot = JSON.stringify({
       source: "COURSE_COMPLETION",
       completionId: input.completionId,
+      learnerType: isTrainee ? "ADMIN_TRAINEE" : "TEACHER",
       content: { type: "COURSE", id: course.id, title: course.titleAr },
       rules: [
         { key: "ENROLLMENT", met: true },
@@ -255,10 +321,13 @@ export async function issueCourseCompletionCertificate(
       generatedAt: new Date().toISOString(),
     });
 
-    const titleAr = `${CERT_TITLE_PREFIX} «${course.titleAr}»`;
+    const titleAr = isTrainee
+      ? `${TRAINEE_CERT_TITLE_PREFIX} «${course.titleAr}»`
+      : `${CERT_TITLE_PREFIX} «${course.titleAr}»`;
     const titleEn = course.titleEn
       ? `Certificate of Completion — ${course.titleEn}`
       : null;
+    const descriptionAr = isTrainee ? TRAINEE_CERT_DESCRIPTION : CERT_DESCRIPTION;
     const now = new Date();
 
     for (let attempt = 0; attempt < IDENTIFIER_GENERATION_ATTEMPTS; attempt += 1) {
@@ -283,7 +352,7 @@ export async function issueCourseCompletionCertificate(
               verificationCode,
               titleAr,
               titleEn,
-              descriptionAr: CERT_DESCRIPTION,
+              descriptionAr,
               programId: null,
               courseId: course.id,
               status: "ISSUED",
@@ -292,11 +361,24 @@ export async function issueCourseCompletionCertificate(
               issuedById: teacher.id,
               issuerRoleLabel: AUTO_ISSUER_LABEL,
               criteriaSnapshotJson: criteriaSnapshot,
-              schoolSignatoryName: signatory.name,
-              schoolSignatoryTitle: signatory.title,
-              // Optional GM additional signature — frozen at issuance.
+              // TEACHER path: the live-validated Branch Manager snapshot
+              // (null never happens here — gated above). TRAINEE path:
+              // null — the trainee design has no school-signature block.
+              schoolSignatoryName: signatory?.name ?? null,
+              schoolSignatoryTitle: signatory?.title ?? null,
+              // GM snapshot — audit-only for the TEACHER path; for the
+              // TRAINEE path it records the GM whose presence gated the
+              // issuance (display still resolves dynamically at read
+              // time on every output path).
               generalManagerSignatoryName: generalManager?.name ?? null,
               generalManagerSignatoryTitle: generalManager?.title ?? null,
+              // Learner-type SNAPSHOT — the template switch every render
+              // path reads (never the URL, never a client choice).
+              learnerType: isTrainee ? "ADMIN_TRAINEE" : "TEACHER",
+              // TRAINER signature snapshot (TRAINEE path only; null for
+              // teacher certificates — they carry no trainer signature).
+              trainerName,
+              trainerTitle,
               // Snapshots that survive PERMANENT account deletion.
               holderName: teacher.name,
               issuedByName: teacher.name,
@@ -308,8 +390,10 @@ export async function issueCourseCompletionCertificate(
               certificateId: certificate.id,
               type: "ISSUED",
               actorId: teacher.id,
-              actorRole: "TEACHER",
-              note: `إصدار آلي عند إتمام متطلبات الدورة «${course.titleAr}»`,
+              actorRole: isTrainee ? "TRAINEE" : "TEACHER",
+              note: isTrainee
+                ? `إصدار آلي لشهادة متدرب إداري عند إتمام متطلبات الدورة «${course.titleAr}»`
+                : `إصدار آلي عند إتمام متطلبات الدورة «${course.titleAr}»`,
             },
           });
           return certificate.id;

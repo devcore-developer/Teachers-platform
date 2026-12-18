@@ -1,9 +1,11 @@
 /**
- * Phase 8 — "شهاداتي" teacher workspace. Teachers see ONLY their own
- * certificates (service enforces ownership), can open the printable
- * sheet and print/save-as-PDF. No issuance, editing, revocation or
- * verification controls exist for this role — by design and by
- * server-side role checks, not just hidden UI.
+ * Phase 8 — "شهاداتي" owner workspace. TEACHERS and ADMINISTRATIVE
+ * TRAINEES see ONLY their own certificates (service enforces ownership),
+ * can open the printable sheet (teacher design vs dedicated trainee
+ * design — chosen by the certificate's learner-type snapshot) and
+ * print/save-as-PDF. No issuance, editing, revocation or verification
+ * controls exist for these roles — by design and by server-side role
+ * checks, not just hidden UI.
  */
 import Link from "next/link";
 
@@ -25,11 +27,12 @@ export const dynamic = "force-dynamic";
 
 export default async function MyCertificatesPage() {
   const user = await getCurrentUser();
-  if (!user || user.role !== "TEACHER") {
+  if (!user || (user.role !== "TEACHER" && user.role !== "TRAINEE")) {
     return (
-      <AccessDenied hint="قائمة الشهادات متاحة للمعلمين فقط." />
+      <AccessDenied hint="قائمة الشهادات متاحة للمعلمين والمتدربين الإداريين فقط." />
     );
   }
+  const isTrainee = user.role === "TRAINEE";
 
   const result = await listCertificatesForTeacher(user);
   if (!result.ok) return <AccessDenied hint={result.message} />;
@@ -40,7 +43,11 @@ export default async function MyCertificatesPage() {
     <div>
       <PageHeader
         title="شهاداتي"
-        subtitle="شهادات الإتمام الصادرة لك عن الدورات والبرامج التدريبية — يمكنك عرضها وطباعتها أو حفظها PDF"
+        subtitle={
+          isTrainee
+            ? "شهادات المتدرب الإداري الصادرة لك عن الدورات التدريبية — يمكنك عرضها وطباعتها أو حفظها PDF"
+            : "شهادات الإتمام الصادرة لك عن الدورات والبرامج التدريبية — يمكنك عرضها وطباعتها أو حفظها PDF"
+        }
       />
 
       {rows.length > 0 ? (
