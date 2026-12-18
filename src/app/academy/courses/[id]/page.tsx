@@ -65,6 +65,9 @@ export default async function CourseDetailPage({
   const isManager =
     user.role === "SUPER_ADMIN" || user.role === "DEVELOPMENT_OFFICE_MANAGER";
   const isTeacher = user.role === "TEACHER";
+  const isTrainee = user.role === "TRAINEE";
+  // Learner categories enroll explicitly; staff roles only preview.
+  const isLearner = isTeacher || isTrainee;
 
   const firstLessonId = view.sections[0]?.lessons[0]?.id ?? null;
   const level = courseLevelLabel(course.level);
@@ -157,12 +160,12 @@ export default async function CourseDetailPage({
           </SectionCard>
 
           <SectionCard title="ابدأ الآن" description="سجّل ثم تابع الدروس بالترتيب.">
-            {view.enrollment || !isTeacher ? (
+            {view.enrollment || !isLearner ? (
               <div className="space-y-3">
                 {firstLessonId ? (
                   <Link
                     href={
-                      isTeacher
+                      isLearner
                         ? `/academy/learn/${course.id}`
                         : `/academy/courses/${course.id}/lessons/${firstLessonId}`
                     }
@@ -178,11 +181,14 @@ export default async function CourseDetailPage({
                 )}
                 {isManager && !view.enrollment && (
                   <p className="text-[11px] text-muted-foreground">
-                    التسجيل متاح للمعلمين فقط — أنت تتصفح كإداري.
+                    التسجيل متاح للمعلمين والمتدربين الإداريين فقط — أنت تتصفح كإداري.
                   </p>
                 )}
               </div>
             ) : (
+              // Not enrolled yet — teachers AND administrative trainees
+              // enroll explicitly here before any lesson content opens
+              // (server-enforced; this button is the entry point).
               <EnrollButton courseId={course.id} />
             )}
           </SectionCard>

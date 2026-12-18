@@ -46,6 +46,7 @@ export interface LessonWatchSnapshot {
 export type WatchHeartbeatCode =
   | "NOT_FOUND"
   | "FORBIDDEN"
+  | "ENROLLMENT_REQUIRED"
   | "LESSON_LOCKED"
   | "LESSON_NOT_PUBLISHED"
   | "ROLE_FORBIDDEN"
@@ -208,10 +209,39 @@ export async function assertLessonPlayable(
     return { ok: false, message: supervisorGate.message, code: "FORBIDDEN" };
   }
 
+  // TRAINEE — explicit enrollment BEFORE any lesson content is served or
+  // any watch time accumulates: the learn page, the lesson route, the
+  // media proxy and the heartbeat all enforce the same rule. A trainee
+  // who can open the course DETAILS still cannot consume a single lesson
+  // until enrollTeacher succeeded. Teachers keep the existing
+  // open-access + auto-enroll-on-first-mark model (unchanged).
+  if (viewer.role === "TRAINEE") {
+    const enrollment = await db.courseEnrollment.findUnique({
+      where: { courseId_userId: { courseId: course.id, userId: viewer.id } },
+      select: { id: true },
+    });
+    if (!enrollment) {
+      return {
+        ok: false,
+        message: "سجّل في الدورة أولًا قبل فتح محتواها",
+        code: "ENROLLMENT_REQUIRED",
+      };
+    }
+  }
+
   if (!lesson.isPublished) {
     return { ok: false, message: "هذا الدرس غير منشور بعد", code: "LESSON_NOT_PUBLISHED" };
   }
-  if (!course.requireSequentialLessons || managerPreview || viewer.role !== "TEACHER") {
+
+  // Sequential policy — BOTH learner categories (TEACHER + administrative
+  // TRAINEE); managers bypass into preview mode. The gate runs on the
+  // flat published order, so a crafted URL or a direct heartbeat can
+  // never reach lesson N+1 before N is completed.
+  if (
+    !course.requireSequentialLessons ||
+    managerPreview ||
+    (viewer.role !== "TEACHER" && viewer.role !== "TRAINEE")
+  ) {
     return { ok: true };
   }
 
@@ -269,10 +299,14 @@ export async function recordWatchHeartbeat(
   const gate = await assertLessonPlayable(viewer, courseId, lessonId);
   if (!gate.ok) return gate;
 
-  if (viewer.role !== "TEACHER") {
+  // BOTH learner categories build the watch ledger — the administrative
+  // trainee follows the exact same mandatory-playback engine as the
+  // teacher (this gate previously rejected trainees, which degraded
+  // their experience into plain video browsing with no completion).
+  if (viewer.role !== "TEACHER" && viewer.role !== "TRAINEE") {
     return {
       ok: false,
-      message: "متابعة تقدم المشاهدة متاحة للمعلمين فقط",
+      message: "متابعة تقدم المشاهدة متاحة للمعلمين والمتدربين الإداريين فقط",
       code: "ROLE_FORBIDDEN",
     };
   }

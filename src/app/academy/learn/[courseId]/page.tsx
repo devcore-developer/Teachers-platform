@@ -7,6 +7,7 @@ import { getMyImpactStatus } from "@/lib/surveys/impact";
 import { listCourseComments } from "@/lib/comments/service";
 import { trainingTypeLabel } from "@/config/training-domains";
 import { AccessDenied } from "@/app/assignments/ui";
+import { EnrollButton } from "@/components/training/enroll-button";
 import { LessonChecklist, type ChecklistLesson } from "./lesson-checklist";
 import { ImpactForm } from "./impact-form";
 import { CourseComments } from "./course-comments";
@@ -81,14 +82,69 @@ export default async function CourseLearnPage({
 
   const completion = status?.completion ?? null;
   const isTeacher = user.role === "TEACHER";
+  const isTrainee = user.role === "TRAINEE";
+  // Interactive learner categories (TEACHER + administrative TRAINEE)
+  // drive the mandatory journey: the server-gated player, the sequential
+  // locks, manual completion of verifiable lessons, exams and impact.
+  // Staff roles keep the read-only preview surfaces.
+  const isLearner = isTeacher || isTrainee;
   const threshold = status?.lessonCompletionThreshold ?? 95;
+
+  // TRAINEE — the explicit enrollment gate. The course header renders,
+  // but NO lesson content, watch state or journey data crosses to the
+  // client until enrollTeacher succeeded: the same rule is re-checked
+  // server-side by getLessonForViewer, assertLessonPlayable (media
+  // proxy + heartbeat) and markLessonComplete.
+  if (isTrainee && !view.enrollment && !completion) {
+    return (
+      <div className="mx-auto w-full max-w-5xl">
+        <div className="rounded-xl border border-slate-200 bg-white p-6">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                {view.course.programName && (
+                  <span className="rounded-full bg-blue-50 px-2 py-0.5 font-semibold text-[#1D5BD6]">
+                    {view.course.programName}
+                  </span>
+                )}
+                <span>{view.course.category}</span>
+                {view.course.estimatedHours !== null && (
+                  <span>· {view.course.estimatedHours} ساعات</span>
+                )}
+              </div>
+              <h1 className="mt-2 text-2xl font-extrabold text-slate-900">
+                {view.course.titleAr}
+              </h1>
+              <p className="mt-2 max-w-3xl text-sm leading-relaxed text-slate-600">
+                {view.course.descriptionAr}
+              </p>
+            </div>
+          </div>
+        </div>
+        <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-5">
+          <p className="text-sm font-extrabold text-amber-900">
+            التسجيل في الدورة مطلوب قبل بدء المحتوى
+          </p>
+          <p className="mt-1 text-xs leading-relaxed text-amber-800">
+            هذه الدورة تتبع مسار التدريب الإلزامي: سجّل في الدورة أولًا،
+            ثم تُفتح لك الدروس بالترتيب، ويُحتسب إكمال دروس الفيديو من
+            مشاهدتك الفعلية على الخادم، ويُفتح الاختبار النهائي بعد إتمام
+            جميع الدروس، وتُصدر شهادتك تلقائيًا بعد الاجتياز.
+          </p>
+          <div className="mt-4 max-w-xs">
+            <EnrollButton courseId={courseId} />
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   // Mandatory sequential unlocking — computed on the SERVER from the
   // completion ledger; the checklist only renders the verdict.
   const orderedLessons = view.sections.flatMap((section) =>
     section.lessons.map((lesson) => ({ id: lesson.id, titleAr: lesson.titleAr }))
   );
-  const enforceSequence = isTeacher && (status?.requireSequentialLessons ?? true);
+  const enforceSequence = isLearner && (status?.requireSequentialLessons ?? true);
   const locks = computeSequentialLocks(
     orderedLessons,
     status?.completedLessonIds ?? [],
@@ -296,7 +352,7 @@ export default async function CourseLearnPage({
       {journey && <JourneyStepper journey={journey} />}
 
       {/* Mandatory learning notice */}
-      {isTeacher && enforceSequence && !completion && (
+      {isLearner && enforceSequence && !completion && (
         <div className="mt-4 rounded-xl border border-blue-200 bg-blue-50 p-4 text-xs leading-relaxed text-[#1D5BD6]">
           <span className="font-extrabold">تعلّم تسلسلي إلزامي: </span>
           تُفتح الدروس بالترتيب بعد إكمال ما قبلها، ويُحتسب درس الفيديو منجزًا
@@ -307,8 +363,9 @@ export default async function CourseLearnPage({
       {/* Completion blocked note (certificate pending) */}
       {completion && !completion.certificateId && (
         <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
-          تم تسجيل إتمامك للدورة بنجاح. شهادتك تنتظر توقيع مدير المدرسة —
-          سيتم إصدارها تلقائيًا بمجرد توفّر الموقّع، أو يمكنك متابعة إدارة الشهادات.
+          {isTrainee
+            ? "تم تسجيل إتمامك للدورة بنجاح. شهادتك (قالب المتدرب الإداري) تنتظر اكتمال بيانات الاعتماد — المدرب والمدير العام — وستُصدر تلقائيًا بمجرد توافرهما."
+            : "تم تسجيل إتمامك للدورة بنجاح. شهادتك تنتظر توقيع مدير المدرسة — سيتم إصدارها تلقائيًا بمجرد توفّر الموقّع، أو يمكنك متابعة إدارة الشهادات."}
         </div>
       )}
 
@@ -324,7 +381,7 @@ export default async function CourseLearnPage({
             </header>
             <LessonChecklist
               courseId={courseId}
-              isTeacher={isTeacher}
+              isLearner={isLearner}
               thresholdPercent={threshold}
               completedIds={status?.completedLessonIds ?? []}
               lessons={section.lessons.map(buildChecklistLesson)}

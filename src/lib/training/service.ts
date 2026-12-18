@@ -1045,6 +1045,21 @@ export async function getLessonForViewer(
   const view = await getCourseForViewer(viewer, courseId);
   if (!view.ok) return view;
 
+  // TRAINEE — explicit enrollment before lesson content is served
+  // (defense in depth: the learn page enforces the same rule before any
+  // lesson data reaches the client, and the media proxy + heartbeat
+  // re-check it via assertLessonPlayable). Teachers keep their existing
+  // flow — the learn page auto-enrolls them on the first mark.
+  if (viewer.role === "TRAINEE") {
+    const enrollment = await db.courseEnrollment.findUnique({
+      where: { courseId_userId: { courseId, userId: viewer.id } },
+      select: { id: true },
+    });
+    if (!enrollment) {
+      return fail("سجّل في الدورة أولًا قبل فتح دروسها", "FORBIDDEN");
+    }
+  }
+
   const outline = view.data.sections;
   const flat = outline.flatMap((section) =>
     section.lessons.map((lesson) => ({ sectionTitle: section.titleAr, lesson }))

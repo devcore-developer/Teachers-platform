@@ -1,12 +1,12 @@
 /**
  * Administrative trainee dashboard (/trainee) — the dedicated learner
  * surface for the متدرب إداري category. A clean, focused dashboard with
- * NO teacher data whatsoever: the available-courses count comes from the
- * SAME school-scoped catalog service the academy uses, "دوراتي" and
- * progress read the SAME enrollment/progress/completion services the
- * learning journey uses, and certificates read the owner's own rows.
- * No growth, no supervision, no assignments, no teacher analytics —
- * those stay behind their own role guards server-side.
+ * NO teacher data whatsoever: every section reads the SAME services the
+ * mandatory journey enforces — the school-scoped catalog, the
+ * enrollment/progress/assessment status, own completions/certificates
+ * and the own impact-survey responses. No growth, no supervision, no
+ * assignments, no teacher analytics — those stay behind their own role
+ * guards server-side.
  */
 import Link from "next/link";
 
@@ -71,8 +71,9 @@ export default async function TraineeDashboardPage({
   const mineRows = mine.ok ? mine.data.rows : [];
   const mineTotal = mine.ok ? mine.data.total : 0;
 
-  // تقدمي التدريبي — bounded per-course progress for the newest
-  // enrollments (school-scale data; never unbounded).
+  // تقدمي التدريبي — bounded per-course journey snapshot for the newest
+  // enrollments: lesson percent + the pending final assessments (the
+  // exam stage of the mandatory journey, locked until all lessons done).
   const progressRows = await Promise.all(
     mineRows.slice(0, 6).map(async (course) => {
       const status = await getCourseLearningStatus(viewer, course.id);
@@ -81,10 +82,56 @@ export default async function TraineeDashboardPage({
         courseId: course.id,
         titleAr: course.titleAr,
         lessonsPercent: status.ok ? status.data.lessonsPercent : 0,
+        assessmentsPending: status.ok
+          ? status.data.assessments.filter((exam) => !exam.passed).length
+          : 0,
         completed,
       };
     })
   );
+  const pendingExamRows = progressRows.filter(
+    (row) => !row.completed && row.assessmentsPending > 0
+  );
+
+  // قياس الأثر — per completed course: is there a published impact
+  // survey, and has THIS trainee already responded? Two bounded queries
+  // over the trainee's own rows only (no other learner's data involved).
+  const completionCourseIds = completions.map((row) => row.courseId);
+  const [impactSurveys, myImpactResponses] = completionCourseIds.length
+    ? await Promise.all([
+        db.survey.findMany({
+          where: {
+            courseId: { in: completionCourseIds },
+            status: "PUBLISHED",
+            OR: [{ stage: "AFTER_TRAINING" }, { stage: null }],
+          },
+          select: { id: true, courseId: true },
+        }),
+        db.surveyResponse.findMany({
+          where: {
+            respondentId: user.id,
+            status: "SUBMITTED",
+            survey: { courseId: { in: completionCourseIds } },
+          },
+          select: { surveyId: true, survey: { select: { courseId: true } } },
+        }),
+      ])
+    : [[], []];
+  const surveyIdByCourse = new Map(
+    impactSurveys
+      .filter((survey) => survey.courseId !== null)
+      .map((survey) => [survey.courseId as string, survey.id])
+  );
+  const respondedSurveyIds = new Set(myImpactResponses.map((row) => row.surveyId));
+  const impactByCourse = new Map<string, "submitted" | "available">();
+  for (const row of completions) {
+    const surveyId = surveyIdByCourse.get(row.courseId);
+    if (!surveyId) continue;
+    impactByCourse.set(
+      row.courseId,
+      respondedSurveyIds.has(surveyId) ? "submitted" : "available"
+    );
+  }
 
   return (
     <div>
@@ -117,29 +164,29 @@ export default async function TraineeDashboardPage({
           <ul className="grid grid-cols-1 gap-3 px-5 py-4 sm:grid-cols-3">
             <li className="rounded-xl border border-teal-100 bg-teal-50/50 px-4 py-3">
               <p className="text-xs font-extrabold text-[#0F766E]">
-                1 — استعرض واختر
+                1 — استعرض وسجّل
               </p>
               <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
                 من الأكاديمية التدريبية استعرض دورات مدرستك المتاحة وسجّل في
-                الدورة التي تناسبك.
+                الدورة — التسجيل شرط لفتح محتواها.
               </p>
             </li>
             <li className="rounded-xl border border-teal-100 bg-teal-50/50 px-4 py-3">
               <p className="text-xs font-extrabold text-[#0F766E]">
-                2 — تعلّم وتتبّع
+                2 — تعلّم بالترتيب
               </p>
               <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
-                افتح الدروس وشاهد المحتوى، ويتتبع هذا القسم تقدمك درسًا درسًا
-                تلقائيًا.
+                تُفتح الدروس بالترتيب بعد إكمال ما قبلها، وإكمال درس الفيديو
+                يُحتسب من مشاهدتك الفعلية على الخادم.
               </p>
             </li>
             <li className="rounded-xl border border-teal-100 bg-teal-50/50 px-4 py-3">
               <p className="text-xs font-extrabold text-[#0F766E]">
-                3 — أكمل واحصل على شهادتك
+                3 — اجتز واحصد شهادتك
               </p>
               <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
-                عند إتمام متطلبات الدورة تُصدر شهادة المتدرب الإداري باسمك
-                تلقائيًا وتظهر في «شهاداتي».
+                بعد إتمام الدروس يُفتح الاختبار النهائي، وعند الاجتياز تُصدر
+                شهادتك تلقائيًا ويُفتح قياس الأثر.
               </p>
             </li>
           </ul>
@@ -198,13 +245,20 @@ export default async function TraineeDashboardPage({
                   >
                     {row.completed
                       ? "مكتملة"
-                      : `تقدم المحتوى ${row.lessonsPercent}%`}
+                      : row.lessonsPercent >= 100
+                        ? "الدروس مكتملة — الاختبار التالي"
+                        : `تقدم المحتوى ${row.lessonsPercent}%`}
                   </span>
+                  {row.assessmentsPending > 0 && !row.completed ? (
+                    <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[10px] font-extrabold text-amber-700">
+                      {row.assessmentsPending} اختبار متبقٍ
+                    </span>
+                  ) : null}
                   <Link
                     href={`/academy/learn/${row.courseId}`}
                     className="rounded-lg border border-teal-200 px-3 py-1.5 text-xs font-bold text-teal-700 hover:bg-teal-50"
                   >
-                    متابعة التعلم
+                    {row.completed ? "مراجعة الدورة" : "متابعة التعلم"}
                   </Link>
                 </div>
               </li>
@@ -213,6 +267,42 @@ export default async function TraineeDashboardPage({
         )}
       </Card>
       </div>
+
+      {/* ── اختبارات بانتظارك (المرحلة الثانية من الرحلة) ── */}
+      {pendingExamRows.length > 0 ? (
+        <div className="mb-6">
+        <Card>
+          <h2 className="mb-3 text-sm font-extrabold text-slate-800">
+            اختبارات نهائية بانتظارك
+          </h2>
+          <ul className="space-y-2">
+            {pendingExamRows.map((row) => (
+              <li
+                key={row.courseId}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-100 bg-amber-50/50 px-4 py-3"
+              >
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-bold text-slate-800">
+                    {row.titleAr}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-amber-700">
+                    {row.lessonsPercent >= 100
+                      ? "أكملت جميع الدروس — الاختبار متاح الآن"
+                      : `يُفتح الاختبار بعد إكمال جميع الدروس — تقدمك ${row.lessonsPercent}%`}
+                  </p>
+                </div>
+                <Link
+                  href={`/academy/learn/${row.courseId}`}
+                  className="rounded-lg border border-amber-300 px-3 py-1.5 text-xs font-bold text-amber-800 hover:bg-amber-100"
+                >
+                  {row.lessonsPercent >= 100 ? "ابدأ الاختبار" : "أكمل الدروس"}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </Card>
+        </div>
+      ) : null}
 
       {/* ── الدورات المكتملة ── */}
       <div className="mb-6">
@@ -227,78 +317,96 @@ export default async function TraineeDashboardPage({
           />
         ) : (
           <ul className="divide-y divide-slate-100">
-            {completions.map((row) => (
-              <li
-                key={row.id}
-                className="flex flex-wrap items-center justify-between gap-3 py-3"
-              >
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-bold text-slate-800">
-                    {row.course.titleAr}
-                  </p>
-                  <p className="mt-0.5 text-xs text-slate-500">
-                    أُكملت في{" "}
-                    {row.completedAt.toLocaleDateString("ar-EG", {
-                      dateStyle: "medium",
-                    })}
-                    {row.hours ? ` — ${row.hours} ساعة تدريبية` : ""}
-                  </p>
-                </div>
-                {row.certificate ? (
-                  <Link
-                    href={`/certificates/${row.certificate.id}`}
-                    className="rounded-lg bg-[#0F766E] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#0d5f59]"
-                  >
-                    عرض الشهادة
-                  </Link>
-                ) : (
-                  <span className="text-xs font-semibold text-amber-700">
-                    بانتظار اكتمال بيانات اعتماد الشهادة
-                  </span>
-                )}
-              </li>
-            ))}
+            {completions.map((row) => {
+              const impact = impactByCourse.get(row.courseId);
+              return (
+                <li
+                  key={row.id}
+                  className="flex flex-wrap items-center justify-between gap-3 py-3"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-bold text-slate-800">
+                      {row.course.titleAr}
+                    </p>
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      أُكملت في{" "}
+                      {row.completedAt.toLocaleDateString("ar-EG", {
+                        dateStyle: "medium",
+                      })}
+                      {row.hours ? ` — ${row.hours} ساعة تدريبية` : ""}
+                    </p>
+                    {impact ? (
+                      impact === "submitted" ? (
+                        <span className="mt-1 inline-block rounded-full bg-emerald-50 px-2.5 py-0.5 text-[10px] font-extrabold text-emerald-700">
+                          قياس الأثر: تم الإرسال
+                        </span>
+                      ) : (
+                        <Link
+                          href={`/academy/learn/${row.courseId}#impact`}
+                          className="mt-1 inline-block rounded-full bg-teal-50 px-2.5 py-0.5 text-[10px] font-extrabold text-teal-700 hover:bg-teal-100"
+                        >
+                          قياس الأثر متاح — شارك الآن
+                        </Link>
+                      )
+                    ) : null}
+                  </div>
+                  {row.certificate ? (
+                    <Link
+                      href={`/certificates/${row.certificate.id}`}
+                      className="rounded-lg bg-[#0F766E] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#0d5f59]"
+                    >
+                      عرض الشهادة
+                    </Link>
+                  ) : (
+                    <span className="text-xs font-semibold text-amber-700">
+                      بانتظار اكتمال بيانات اعتماد الشهادة
+                    </span>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         )}
       </Card>
       </div>
 
-      {/* ── الدورات المتاحة ── */}
+      {/* ── متاحة للتسجيل ── */}
       <div className="mb-6">
       <Card>
         <div className="mb-3 flex items-center justify-between">
-          <h2 className="mb-3 text-sm font-extrabold text-slate-800">
-            الدورات المتاحة لمدرستك
+          <h2 className="text-sm font-extrabold text-slate-800">
+            متاحة للتسجيل
           </h2>
           <Link href="/academy" className="text-xs font-bold text-[#0F766E] hover:underline">
             الأكاديمية التدريبية
           </Link>
         </div>
-        {availableRows.length === 0 ? (
+        {availableRows.filter((course) => !course.enrolled).length === 0 ? (
           <EmptyState
-            title="لا توجد دورات منشورة متاحة حاليًا"
-            hint="ستظهر هنا دورات مدرستك المنشورة فور توافرها."
+            title="لا توجد دورات جديدة للتسجيل حاليًا"
+            hint="أنت مسجل في كل الدورات المتاحة لمدرستك — ستظهر الدورات المنشورة الجديدة هنا."
           />
         ) : (
           <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {availableRows.map((course) => (
-              <li
-                key={course.id}
-                className="rounded-lg border border-slate-100 px-4 py-3"
-              >
-                <Link
-                  href={`/academy/courses/${course.id}`}
-                  className="text-sm font-bold text-slate-800 hover:text-[#0F766E] hover:underline"
+            {availableRows
+              .filter((course) => !course.enrolled)
+              .map((course) => (
+                <li
+                  key={course.id}
+                  className="rounded-lg border border-slate-100 px-4 py-3"
                 >
-                  {course.titleAr}
-                </Link>
-                <p className="mt-1 text-[11px] text-slate-500">
-                  {course.lessonsCount} درسًا
-                  {course.estimatedHours ? ` · ${course.estimatedHours} ساعة` : ""}
-                  {course.enrolled ? " · مسجَّل فيها" : ""}
-                </p>
-              </li>
-            ))}
+                  <Link
+                    href={`/academy/courses/${course.id}`}
+                    className="text-sm font-bold text-slate-800 hover:text-[#0F766E] hover:underline"
+                  >
+                    {course.titleAr}
+                  </Link>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    {course.lessonsCount} درسًا
+                    {course.estimatedHours ? ` · ${course.estimatedHours} ساعة` : ""}
+                  </p>
+                </li>
+              ))}
           </ul>
         )}
       </Card>

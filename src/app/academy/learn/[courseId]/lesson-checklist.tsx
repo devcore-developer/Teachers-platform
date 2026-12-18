@@ -29,10 +29,11 @@ import { cn } from "@/lib/utils";
  * Mandatory-learning edition (regression fix):
  *   - EVERY governable video lesson (type VIDEO, or EXTERNAL_VIDEO whose
  *     URL is a YouTube link / direct file) renders the server-gated
- *     mandatory player for teachers — one surface, one heartbeat ledger.
- *     The old split (EXTERNAL_VIDEO -> a free EmbeddedVideoFrame with the
- *     provider's native seek bar + speed menu) is exactly what re-opened
- *     seeking and playback-speed cheating; it is gone now.
+ *     mandatory player for BOTH learner categories (TEACHER +
+ *     administrative TRAINEE) — one surface, one heartbeat ledger. The
+ *     old split (EXTERNAL_VIDEO -> a free EmbeddedVideoFrame with the
+ *     provider's native seek bar + speed menu) is exactly what
+ *     re-opened seeking and playback-speed cheating; it is gone now.
  *   - The manual إتمام toggle remains only for lessons the server can
  *     honestly verify manually (TEXT / RESOURCE / plain external links) —
  *     the backend now rejects manual marks for governable videos anyway
@@ -70,7 +71,10 @@ export interface ChecklistLesson {
 
 interface LessonChecklistProps {
   courseId: string;
-  isTeacher: boolean;
+  /** Interactive learner categories (TEACHER + administrative TRAINEE)
+   *  get the mandatory player, the locks and manual completion of
+   *  verifiable lessons; staff get free preview surfaces. */
+  isLearner: boolean;
   thresholdPercent: number;
   completedIds: string[];
   lessons: ChecklistLesson[];
@@ -80,7 +84,7 @@ const initialState: LearningActionState = { ok: false };
 
 export function LessonChecklist({
   courseId,
-  isTeacher,
+  isLearner,
   thresholdPercent,
   completedIds,
   lessons,
@@ -113,7 +117,7 @@ export function LessonChecklist({
         const isGovernedVideo = hasVideo && governedUrl;
         const canPlayVideo = isGovernedVideo && !lesson.locked;
         const manualCompletionAllowed =
-          isTeacher && !done && !lesson.locked && !isGovernedVideo;
+          isLearner && !done && !lesson.locked && !isGovernedVideo;
 
         return (
           <li
@@ -184,13 +188,14 @@ export function LessonChecklist({
                         </p>
                       )}
 
-                      {/* Governed video — ONE mandatory player for teachers
-                          across VIDEO and EXTERNAL_VIDEO (YouTube included).
-                          Staff get a free preview: embeds for YouTube/Vimeo,
-                          native video for files. */}
+                      {/* Governed video — ONE mandatory player for BOTH
+                          learner categories (TEACHER + TRAINEE) across
+                          VIDEO and EXTERNAL_VIDEO (YouTube included).
+                          Staff get a free preview: embeds for
+                          YouTube/Vimeo, native video for files. */}
                       {canPlayVideo && videoUrl && (
                         <div className="mt-3">
-                          {isTeacher ? (
+                          {isLearner ? (
                             done ? (
                               <details className="group">
                                 <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold text-[#1D5BD6] transition hover:bg-blue-50">

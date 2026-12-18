@@ -136,8 +136,11 @@ export async function completeCourseAction(
     if (!courseId) {
       return failure("بيانات ناقصة — حدّث الصفحة وأعد المحاولة", "VALIDATION");
     }
-    if (identity.role !== "TEACHER") {
-      return failure("إتمام الدورات متاح للمعلمين فقط", "FORBIDDEN");
+    if (identity.role !== "TEACHER" && identity.role !== "TRAINEE") {
+      return failure(
+        "إتمام الدورات متاح للمعلمين والمتدربين الإداريين فقط",
+        "FORBIDDEN"
+      );
     }
     const outcome = await maybeCompleteCourse(identity.id, courseId);
     if (!outcome) {

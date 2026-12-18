@@ -504,20 +504,6 @@ export async function computeCourseJourney(
   const impactSubmitted = impact?.submitted === true;
 
   const impactStage: JourneyStage = (() => {
-    if (isTrainee && completion) {
-      // Impact surveys are a TEACHER-only workflow (teacher practice
-      // improvement) — the administrative trainee journey ends at the
-      // certificate, and the stage closes honestly.
-      return {
-        key: "impact",
-        titleAr: "المرحلة الرابعة: قياس الأثر",
-        state: "completed",
-        percent: 100,
-        detailAr:
-          "أدوات قياس الأثر مخصصة للمعلمين — متطلبات المتدرب الإداري مكتملة مع إتمام الدورة.",
-        lockReason: null,
-      };
-    }
     if (!completion) {
       return {
         key: "impact",

@@ -292,17 +292,23 @@ export interface SubmitImpactOutcome {
 }
 
 /**
- * Submit (or replace) the teacher's impact response for a course.
+ * Submit (or replace) the learner's impact response for a course.
  * Requires a real CourseCompletion — impact measurement follows the
- * completed learning, exactly like the original HTML workflow.
+ * completed learning, exactly like the original HTML workflow. BOTH
+ * learner categories respond (TEACHER + administrative TRAINEE): the
+ * response is stored under the respondent's own identity and is never
+ * visible to another learner.
  */
 export async function submitImpactResponse(
   viewer: ViewerIdentity,
   courseId: string,
   raw: unknown
 ): Promise<ImpactResult<SubmitImpactOutcome>> {
-  if (viewer.role !== "TEACHER") {
-    return impactFail("قياس الأثر متاح للمعلمين فقط", "FORBIDDEN");
+  if (viewer.role !== "TEACHER" && viewer.role !== "TRAINEE") {
+    return impactFail(
+      "قياس الأثر متاح للمعلمين والمتدربين الإداريين الذين أكملوا الدورة",
+      "FORBIDDEN"
+    );
   }
 
   const parsed = submitSchema.safeParse(raw);
@@ -355,71 +361,59 @@ export async function submitImpactResponse(
       const max = question.maxScore ?? 5;
       const value = answer.valueNumber;
       if (value === undefined || value < min || value > max) {
-        fieldErrors[question.id] = `اختر تقييمًا من ${min} إلى ${max}`;
+        fieldErrors[answer.questionId] = `القيمة يجب أن تكون بين ${min} و ${max}`;
         continue;
       }
       prepared.push({ questionId: question.id, valueNumber: value });
     } else if (type === "YES_NO") {
-      if (answer.valueNumber !== 0 && answer.valueNumber !== 1) {
-        fieldErrors[question.id] = "اختر نعم أو لا";
+      const value = answer.valueNumber;
+      if (value !== 0 && value !== 1) {
+        fieldErrors[answer.questionId] = "قيمة نعم/لا غير صالحة";
         continue;
       }
-      prepared.push({ questionId: question.id, valueNumber: answer.valueNumber });
-    } else if (type === "SINGLE_CHOICE") {
+      prepared.push({ questionId: question.id, valueNumber: value });
+    } else if (type === "SINGLE_CHOICE" || type === "MULTI_CHOICE") {
+      const option = answer.selectedOption;
       const options = parseOptionsJson(question.optionsJson) ?? [];
-      // A purely numeric option text arrives from the form action as
-      // valueNumber — recover the option string from it (the HTML
-      // <select> accepted any option text, numeric included).
-      const candidate =
-        answer.selectedOption ??
-        (answer.valueNumber !== undefined ? String(answer.valueNumber) : undefined);
-      if (!candidate || !options.includes(candidate)) {
-        fieldErrors[question.id] = "اختر أحد الخيارات المتاحة";
+      if (!option || !options.includes(option)) {
+        fieldErrors[answer.questionId] = "الخيار المختار غير صالح";
         continue;
       }
       prepared.push({
         questionId: question.id,
-        selectedOptionsJson: JSON.stringify([candidate]),
-      });
-    } else if (type === "MULTI_CHOICE") {
-      const options = parseOptionsJson(question.optionsJson) ?? [];
-      const candidate =
-        answer.selectedOption ??
-        (answer.valueNumber !== undefined ? String(answer.valueNumber) : undefined);
-      if (!candidate || !options.includes(candidate)) {
-        fieldErrors[question.id] = "اختر أحد الخيارات المتاحة";
-        continue;
-      }
-      prepared.push({
-        questionId: question.id,
-        selectedOptionsJson: JSON.stringify([candidate]),
+        selectedOptionsJson: JSON.stringify([option]),
       });
     } else {
-      const text = (answer.valueText ?? "").trim();
-      if (!text) {
-        fieldErrors[question.id] = "اكتب إجابتك النصية";
+      // SHORT_TEXT / LONG_TEXT
+      const text = answer.valueText;
+      if (text === undefined || text.trim().length === 0) {
+        fieldErrors[answer.questionId] = "النص مطلوب لهذا السؤال";
         continue;
       }
-      prepared.push({ questionId: question.id, valueText: text.slice(0, 2000) });
+      prepared.push({ questionId: question.id, valueText: text.trim() });
     }
   }
 
+  // Required questions must all be answered.
   for (const question of survey.questions) {
-    if (!question.required) continue;
-    if (!prepared.some((answer) => answer.questionId === question.id)) {
-      fieldErrors[question.id] = fieldErrors[question.id] ?? "هذا السؤال مطلوب";
+    if (
+      question.required &&
+      !prepared.some((entry) => entry.questionId === question.id)
+    ) {
+      fieldErrors[question.id] = "هذا السؤال مطلوب";
     }
   }
   if (Object.keys(fieldErrors).length > 0) {
-    return impactFail("راجع الإجابات المعلّمة", "VALIDATION", fieldErrors);
+    return impactFail("تحقق من إجاباتك ثم أعد الإرسال", "VALIDATION", fieldErrors);
   }
 
-  const respondentName = (
-    await db.user.findUnique({
-      where: { id: viewer.id },
-      select: { name: true },
-    })
-  )?.name ?? "معلم";
+  const respondentRow = await db.user.findUnique({
+    where: { id: viewer.id },
+    select: { name: true, learnerCategory: true },
+  });
+  const respondentName =
+    respondentRow?.name ??
+    (respondentRow?.learnerCategory === "ADMIN_TRAINEE" ? "متدرب إداري" : "معلم");
 
   const transactionOutcome = await db.$transaction(async (tx) => {
     // HTML dedupe rule: one response per teacher per course — an

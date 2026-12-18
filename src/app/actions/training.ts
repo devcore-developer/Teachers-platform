@@ -450,6 +450,10 @@ export async function enrollAction(
   if (result.ok) {
     revalidatePath("/academy");
     revalidatePath(`/academy/courses/${str(formData, "courseId")}`);
+    // The enroll button also renders inside the learn-page enrollment
+    // gate (trainees land there from a direct course link) — refresh it
+    // so the gated content opens in place right after enrolling.
+    revalidatePath(`/academy/learn/${str(formData, "courseId")}`);
     return {
       ok: true,
       message: result.data.alreadyEnrolled

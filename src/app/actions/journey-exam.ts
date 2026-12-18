@@ -51,8 +51,10 @@ function failure(
   return { ok: false, message, code };
 }
 
-/** Session-safe viewer identity — TEACHER only for the journey exam. */
-async function teacherViewer(): Promise<
+/** Session-safe viewer identity — BOTH learner categories (TEACHER +
+ * administrative TRAINEE) drive the journey exam; staff roles keep the
+ * read-only preview. The assessment service re-checks every rule. */
+async function learnerViewer(): Promise<
   { ok: true; viewer: ViewerIdentity } | { ok: false; state: JourneyExamActionState }
 > {
   const user = await getCurrentUser();
@@ -62,10 +64,13 @@ async function teacherViewer(): Promise<
       state: failure("يجب تسجيل الدخول أولًا", "FORBIDDEN"),
     };
   }
-  if (user.role !== "TEACHER") {
+  if (user.role !== "TEACHER" && user.role !== "TRAINEE") {
     return {
       ok: false,
-      state: failure("الاختبار النهائي متاح للمعلمين فقط", "FORBIDDEN"),
+      state: failure(
+        "الاختبار النهائي متاح للمعلمين والمتدربين الإداريين المسجلين في الدورة",
+        "FORBIDDEN"
+      ),
     };
   }
   return { ok: true, viewer: { id: user.id, role: user.role, schoolId: user.schoolId } };
@@ -139,7 +144,7 @@ export async function startExamAttemptAction(
   formData: FormData
 ): Promise<JourneyExamActionState> {
   try {
-    const viewerResult = await teacherViewer();
+    const viewerResult = await learnerViewer();
     if (!viewerResult.ok) return viewerResult.state;
     const viewer = viewerResult.viewer;
 
@@ -198,7 +203,7 @@ export async function submitExamAttemptAction(
   formData: FormData
 ): Promise<JourneyExamActionState> {
   try {
-    const viewerResult = await teacherViewer();
+    const viewerResult = await learnerViewer();
     if (!viewerResult.ok) return viewerResult.state;
     const viewer = viewerResult.viewer;
 
@@ -271,7 +276,7 @@ export async function saveExamDraftAction(
   formData: FormData
 ): Promise<JourneyExamActionState> {
   try {
-    const viewerResult = await teacherViewer();
+    const viewerResult = await learnerViewer();
     if (!viewerResult.ok) return viewerResult.state;
     const viewer = viewerResult.viewer;
 

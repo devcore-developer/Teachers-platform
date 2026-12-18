@@ -96,7 +96,6 @@ export interface CourseLearningStatus {
   /** Mandatory-learning policy snapshot for the UI. */
   requireSequentialLessons: boolean;
   lessonCompletionThreshold: number;
-  /** Watch ledger rows keyed by lesson (see LessonWatchStateRow). */
   watchStates: LessonWatchStateRow[];
   /** Published lessons of the course (the requirement pool). */
   totalLessons: number;
@@ -517,18 +516,32 @@ export async function markLessonComplete(
     );
   }
 
-  // Auto-enroll on the first interaction (idempotent).
+  // Enrollment policy — TEACHER keeps the auto-enroll-on-first-mark
+  // model (idempotent; the original "فتح التدريب" behavior, unchanged).
+  // TRAINEE must EXPLICITLY enroll first (details page → enrollTeacher):
+  // a trainee who only opened the course details can never have their
+  // enrollment created implicitly by a lesson mark or a heartbeat — the
+  // content gate lives in assertLessonPlayable/getLessonForViewer, and
+  // this check keeps even a crafted direct call from enrolling them.
   const enrolled = await db.courseEnrollment.findUnique({
     where: { courseId_userId: { courseId: course.id, userId: viewer.id } },
     select: { id: true },
   });
   if (!enrolled) {
-    try {
-      await db.courseEnrollment.create({
-        data: { courseId: course.id, userId: viewer.id, status: "ACTIVE" },
-      });
-    } catch (error) {
-      if (!isUniqueViolation(error)) throw error;
+    if (viewer.role === "TRAINEE") {
+      return progressFail(
+        "سجّل في الدورة أولًا من صفحة الدورة قبل بدء محتواها",
+        "ENROLLMENT_REQUIRED"
+      );
+    }
+    if (viewer.role === "TEACHER") {
+      try {
+        await db.courseEnrollment.create({
+          data: { courseId: course.id, userId: viewer.id, status: "ACTIVE" },
+        });
+      } catch (error) {
+        if (!isUniqueViolation(error)) throw error;
+      }
     }
   }
 
