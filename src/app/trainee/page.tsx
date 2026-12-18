@@ -28,7 +28,15 @@ export const metadata = {
   title: "تدريبي | منارة",
 };
 
-export default async function TraineeDashboardPage() {
+export default async function TraineeDashboardPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ welcome?: string }>;
+}) {
+  const params = await searchParams;
+  // First screen right after self-registration — the registration
+  // action signs the fresh trainee in and lands here with ?welcome=1.
+  const showWelcome = params.welcome === "1";
   const user = await getCurrentUser();
   if (!user) {
     return <AccessDenied hint="الجلسة منتهية — سجّل الدخول من جديد." />;
@@ -92,6 +100,51 @@ export default async function TraineeDashboardPage() {
           </Link>
         }
       />
+
+      {/* ── Onboarding welcome — the FIRST screen after registration ── */}
+      {showWelcome ? (
+        <div className="mb-6 overflow-hidden rounded-2xl border border-teal-200 bg-white shadow-sm">
+          <div className="bg-[#11433B] px-5 py-4">
+            <p className="text-base font-extrabold text-white">
+              مرحبًا بك في مساحة تدريبك
+            </p>
+            <p className="mt-1 text-xs leading-relaxed text-teal-100">
+              تم إنشاء حسابك بنجاح — أنت متدرب إداري مرتبط بمدرستك مباشرة،
+              وكل دورات مدرستك المنشورة متاحة لك هنا مع تقدمك واختباراتك
+              وشهاداتك.
+            </p>
+          </div>
+          <ul className="grid grid-cols-1 gap-3 px-5 py-4 sm:grid-cols-3">
+            <li className="rounded-xl border border-teal-100 bg-teal-50/50 px-4 py-3">
+              <p className="text-xs font-extrabold text-[#0F766E]">
+                1 — استعرض واختر
+              </p>
+              <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
+                من الأكاديمية التدريبية استعرض دورات مدرستك المتاحة وسجّل في
+                الدورة التي تناسبك.
+              </p>
+            </li>
+            <li className="rounded-xl border border-teal-100 bg-teal-50/50 px-4 py-3">
+              <p className="text-xs font-extrabold text-[#0F766E]">
+                2 — تعلّم وتتبّع
+              </p>
+              <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
+                افتح الدروس وشاهد المحتوى، ويتتبع هذا القسم تقدمك درسًا درسًا
+                تلقائيًا.
+              </p>
+            </li>
+            <li className="rounded-xl border border-teal-100 bg-teal-50/50 px-4 py-3">
+              <p className="text-xs font-extrabold text-[#0F766E]">
+                3 — أكمل واحصل على شهادتك
+              </p>
+              <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
+                عند إتمام متطلبات الدورة تُصدر شهادة المتدرب الإداري باسمك
+                تلقائيًا وتظهر في «شهاداتي».
+              </p>
+            </li>
+          </ul>
+        </div>
+      ) : null}
 
       <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-4">
         <StatTile label="الدورات المتاحة" value={availableTotal} tone="brand" />
@@ -214,7 +267,7 @@ export default async function TraineeDashboardPage() {
       <div className="mb-6">
       <Card>
         <div className="mb-3 flex items-center justify-between">
-          <h2 className="text-sm font-extrabold text-slate-800">
+          <h2 className="mb-3 text-sm font-extrabold text-slate-800">
             الدورات المتاحة لمدرستك
           </h2>
           <Link href="/academy" className="text-xs font-bold text-[#0F766E] hover:underline">

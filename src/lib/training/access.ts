@@ -185,17 +185,21 @@ export interface SupervisorGateCourseRef {
  * Returns an Arabic rejection message when the viewer may NOT consume
  * this course, or null when access is allowed. The watch heartbeat and
  * the media proxy both go through it, so watch time cannot accumulate
- * on a supervisor-authored course without a current assignment.
+ * on a supervisor-authored course without a valid claim to it.
+ *
+ * ONLY the TEACHER learner is fenced by the IT teacher→supervisor
+ * assignment rule. TRAINEE (administrative trainee) accounts are
+ * school-level staff learners — deliberately OUTSIDE the assignment
+ * system (no supervisor by design, never an assignment target): their
+ * claim to a supervisor-authored course of their OWN school is school
+ * tenancy alone, enforced here server-side like every school-scoped
+ * role. The administrative trio and supervisors preview and manage
+ * freely.
  */
 export async function supervisorTrainingGateError(
   viewer: ViewerIdentity,
   course: SupervisorGateCourseRef
 ): Promise<{ message: string } | null> {
-  // TEACHER and TRAINEE (administrative trainee) learners are fenced
-  // identically; the administrative trio and supervisors preview and
-  // manage freely. Trainees hold no supervisor assignment by design, so
-  // a supervisor-authored course stays closed for them exactly like for
-  // an unassigned teacher.
   if (viewer.role !== "TEACHER" && viewer.role !== "TRAINEE") return null;
   if (!course.createdBy || course.createdBy.role !== "EDUCATIONAL_SUPERVISOR") {
     return null;
@@ -204,7 +208,7 @@ export async function supervisorTrainingGateError(
   // already implies a live author; this guard satisfies the narrowing.
   if (!course.createdById) return null;
 
-  const [teacher, supervisor] = await Promise.all([
+  const [learner, supervisor] = await Promise.all([
     db.user.findUnique({
       where: { id: viewer.id },
       select: { schoolId: true, branchId: true, isActive: true },
@@ -220,7 +224,7 @@ export async function supervisorTrainingGateError(
     }),
   ]);
 
-  if (!teacher || !teacher.isActive) {
+  if (!learner || !learner.isActive) {
     return { message: "حسابك غير متاح حاليًا — تواصل مع إدارة مدرستك" };
   }
   if (
@@ -230,26 +234,38 @@ export async function supervisorTrainingGateError(
   ) {
     return { message: "مشرف هذا التدريب غير متاح حاليًا — تواصل مع إدارة مدرستك" };
   }
+
+  // Same-school tenancy — enforced for BOTH learner paths before any
+  // assignment logic. A trainee of another school (or a school-less
+  // viewer) can never consume this course, even by crafting URLs.
   if (
-    !teacher.schoolId ||
-    supervisor.schoolId !== teacher.schoolId ||
-    viewer.schoolId !== teacher.schoolId
+    !learner.schoolId ||
+    supervisor.schoolId !== learner.schoolId ||
+    viewer.schoolId !== learner.schoolId
   ) {
     return { message: "هذا التدريب غير متاح لك" };
   }
 
+  // TRAINEE — school-level learner: same-school tenancy is the whole
+  // rule. No teacher→supervisor assignment exists or is required for
+  // trainee accounts (the previous assignment fence here is what
+  // emptied their academy in supervisor-authored schools).
+  if (viewer.role === "TRAINEE") return null;
+
+  // TEACHER — the unchanged IT assignment rule: explicit assignment or
+  // branch coverage.
   const explicit = await db.teacherSupervisorAssignment.findFirst({
     where: {
       teacherId: viewer.id,
       supervisorId: course.createdById,
-      schoolId: teacher.schoolId,
+      schoolId: learner.schoolId,
     },
     select: { id: true },
   });
   if (explicit) return null;
 
   const branchIds = supervisor.supervisorAssignments.map((row) => row.branchId);
-  if (teacher.branchId && branchIds.includes(teacher.branchId)) return null;
+  if (learner.branchId && branchIds.includes(learner.branchId)) return null;
 
   return {
     message:

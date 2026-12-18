@@ -817,18 +817,23 @@ export async function listPublishedCourses(
   const visibility = publishedVisibilityWhere(viewer);
   const where: Prisma.CourseWhereInput = { ...visibility };
 
-  // Supervisor-training gate (IT assignment rule): TEACHER **and
-  // TRAINEE (administrative trainee)** viewers see supervisor-authored
-  // courses ONLY from their CURRENTLY assigned supervisor — office-
-  // manager/school-manager/platform courses stay open. Trainees have no
-  // supervisor assignment by design, so their catalog honestly shows no
-  // supervisor-authored trainings (same semantics as an unassigned
-  // teacher). One extra indexed read for the assignment; the supervisor
-  // filter runs INSIDE this same catalog query (no per-row gating,
-  // no N+1), and it always reflects the assignment as of NOW, so an
-  // assign/transfer/remove by the IT coordinator updates the catalog
-  // on the very next request.
-  if (viewer.role === "TEACHER" || viewer.role === "TRAINEE") {
+  // Supervisor-training gate (IT assignment rule): TEACHER viewers see
+  // supervisor-authored courses ONLY from their CURRENTLY assigned
+  // supervisor — office-manager/school-manager/platform courses stay
+  // open. TRAINEE (administrative trainee) viewers are deliberately NOT
+  // fenced by the assignment system: trainee accounts hold no
+  // supervisor by design (school-level staff learners, never assignment
+  // targets), so fencing them here is what emptied their academy in
+  // every school that authors through the supervisor training
+  // workspace. Their catalog remains tenancy-scoped by
+  // publishedVisibilityWhere (platform-wide + OWN school, PUBLISHED
+  // only), and the gate re-checks the same-school fence server-side on
+  // open / enroll / watch. One extra indexed read for the teacher
+  // assignment; the supervisor filter runs INSIDE this same catalog
+  // query (no per-row gating, no N+1), and it always reflects the
+  // assignment as of NOW, so an assign/transfer/remove by the IT
+  // coordinator updates the teacher's catalog on the very next request.
+  if (viewer.role === "TEACHER") {
     const assignedSupervisorId = await assignedSupervisorIdFor(viewer.id);
     where.AND = [
       {

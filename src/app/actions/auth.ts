@@ -151,8 +151,34 @@ export async function registerAction(
     };
   }
 
-  // Both "created" and "duplicate_suppressed" lead to the SAME generic
-  // pending screen — no account-existence disclosure.
+  // ── TRAINEE path ── the account is created ACTIVE and PRE-VERIFIED
+  // with NO verification email, so the pending-verification screen is a
+  // dead end for it (it was the "wrong page after registration"). The
+  // server signs the freshly created account in IMMEDIATELY — identity
+  // comes from the service result, never the client — and the first
+  // screen is the dedicated trainee dashboard. This also destroys any
+  // stale session of whoever generated/tested the link: after
+  // registration the active identity is the trainee, so no navigation
+  // can leak the School Manager interface of the previous session.
+  if (learnerCategory === "ADMIN_TRAINEE") {
+    if (
+      result.status === "created" &&
+      result.userId &&
+      result.tokenVersion !== undefined
+    ) {
+      await createSessionCookie(result.userId, result.tokenVersion);
+      redirect("/trainee?welcome=1");
+    }
+    // "duplicate_suppressed": an account already exists for this email
+    // (possibly the registrant themselves). Auto-signing it in would
+    // authenticate an unverified identity — plain login instead, same
+    // generic response (no account-existence disclosure).
+    redirect("/login");
+  }
+
+  // ── TEACHER path (unchanged) ── both "created" and
+  // "duplicate_suppressed" lead to the SAME generic pending screen —
+  // no account-existence disclosure.
   const email = String(formData.get("email") ?? "").trim();
   redirect(
     `/verify-email/pending?email=${encodeURIComponent(email)}&sent=${result.emailSent ? "1" : "0"}`
@@ -202,7 +228,7 @@ export async function forgotPasswordAction(
   };
 }
 
-/* --------------------------- Reset password ----------------------- */
+/* --------------------------- Reset password ---------------------- */
 
 export async function resetPasswordAction(
   _prevState: AuthFormState | null,

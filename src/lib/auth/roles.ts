@@ -282,3 +282,21 @@ export function navIdsForRole(role: string | undefined): string[] {
     .filter(([, roles]) => (roles as string[]).includes(role as Role))
     .map(([id]) => id);
 }
+
+/* ------------------------------------------------------------------ */
+/* Role-aware home route                                                */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The canonical home route for a role — the single source both the root
+ * page (/) and the regression tests resolve against. "/" stays the
+ * role-aware dashboard for every pre-existing role (SUPER_ADMIN,
+ * office/school managers, supervisors, IT, deputies, branch managers,
+ * teachers); TRAINEE is the one role whose home is a dedicated route:
+ * the administrative trainee NEVER resolves to the manager dashboard —
+ * unknown roles fail closed to "/" (the role-aware dashboard), which
+ * then renders the plain RoleDashboard, never manager data.
+ */
+export function homeRouteForRole(role: string): string {
+  return role === "TRAINEE" ? "/trainee" : "/";
+}

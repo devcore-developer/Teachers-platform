@@ -350,7 +350,8 @@ export function activeNavItemId(pathname: string, items: NavItem[]): string | nu
 /* trailing group, so a future module can never disappear from the UI   */
 /* by accident.                                                         */
 /*                                                                      */
-/* Three profiles (deterministic, data-driven, role-invisible):         */
+/* Three fixed profiles + the classic default (deterministic, data-      */
+/* driven, role-invisible):                                              */
 /*   • IT_COORDINATOR — selected whenever the role-filtered set         */
 /*     contains "it-assignments" (IT-only module): the coordinator's    */
 /*     hub (/it) plus its two server-enforced capabilities + the        */
@@ -359,6 +360,8 @@ export function activeNavItemId(pathname: string, items: NavItem[]): string | nu
 /*     (الرئيسية / التدريب والتطوير / المتابعة والنتائج / التواصل       */
 /*     والحساب). Selected whenever the set contains "supervisor-        */
 /*     training".                                                       */
+/*   • TRAINEE — the dedicated learner architecture, selected whenever  */
+/*     the set contains "trainee-dashboard".                            */
 /*   • DEFAULT — the classic grouping, byte-for-byte identical output   */
 /*     to the previous sidebar for all other roles.                     */
 /* ------------------------------------------------------------------ */
@@ -429,6 +432,30 @@ const SUPERVISOR_NAV_GROUPS: NavGroupDef[] = [
 ];
 
 /**
+ * Trainee profile — the dedicated learner information architecture for
+ * the administrative trainee (TRAINEE role): home + its own dashboard,
+ * the learning/assessment pair, then communication/account. Selected
+ * whenever the role-filtered set contains "trainee-dashboard"
+ * (TRAINEE-only module). Without it the trainee's items fell into an
+ * unlabeled trailing group — a broken-looking sidebar for the one
+ * brand-new role.
+ */
+const TRAINEE_NAV_GROUPS: NavGroupDef[] = [
+  {
+    label: "الرئيسية",
+    members: ["home", "trainee-dashboard"],
+  },
+  {
+    label: "التعلّم والتقييم",
+    members: ["academy", "assessments"],
+  },
+  {
+    label: "التواصل والحساب",
+    members: ["messages", "my-profile", "account-security"],
+  },
+];
+
+/**
  * IT coordinator profile — ONLY the modules the role actually owns.
  * No academy, no reports, no training-management entries: the
  * coordinator's workspace is its hub (/it) plus the exactly-two
@@ -462,7 +489,9 @@ export function navGroupsForItems(items: NavItem[]): RenderedNavGroup[] {
     ? IT_NAV_GROUPS
     : items.some((item) => item.id === "supervisor-training")
       ? SUPERVISOR_NAV_GROUPS
-      : DEFAULT_NAV_GROUPS;
+      : items.some((item) => item.id === "trainee-dashboard")
+        ? TRAINEE_NAV_GROUPS
+        : DEFAULT_NAV_GROUPS;
 
   const byId = new Map(items.map((item) => [item.id, item]));
   const known = new Set(profile.flatMap((group) => group.members));

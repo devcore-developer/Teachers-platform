@@ -77,6 +77,16 @@ export type RegisterTeacherResult =
       /** "duplicate_suppressed" never reveals account existence. */
       status: "created" | "duplicate_suppressed";
       emailSent: boolean;
+      /**
+       * Session identity of the freshly created account — returned by
+       * the ADMIN_TRAINEE path ONLY, so the server action can sign the
+       * new learner in immediately (the trainee account is created
+       * ACTIVE + pre-verified: no verification step exists). Teacher
+       * registration never returns these fields — its next step is the
+       * verify-email flow, never a session.
+       */
+      userId?: string;
+      tokenVersion?: number;
     }
   | { ok: false; message: string; fieldErrors?: Record<string, string>; code?: string };
 
@@ -216,7 +226,7 @@ export async function registerAdminTrainee(
     return { ok: true, status: "duplicate_suppressed", emailSent: false };
   }
 
-  await db.user.create({
+  const created = await db.user.create({
     data: {
       name: input.name,
       email: input.email,
@@ -237,7 +247,17 @@ export async function registerAdminTrainee(
   });
 
   void deps; // signature parity with registerTeacher (mailer unused)
-  return { ok: true, status: "created", emailSent: false };
+  // The session identity rides on the result so the server action can
+  // auto-sign-in the fresh account and land it on /trainee — a stale
+  // session of whoever generated the link can never survive as the
+  // active identity after registration.
+  return {
+    ok: true,
+    status: "created",
+    emailSent: false,
+    userId: created.id,
+    tokenVersion: created.tokenVersion,
+  };
 }
 
 /* ------------------------------------------------------------------ */

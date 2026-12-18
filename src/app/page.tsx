@@ -19,6 +19,7 @@ import { RoleDashboard } from "@/components/dashboard/role-dashboard";
 import { ItCoordinatorDashboard } from "@/components/dashboard/it-coordinator-dashboard";
 import { SupervisorDashboardSection } from "@/app/supervision/dashboard/section";
 import { requireUser } from "@/lib/auth/session";
+import { homeRouteForRole } from "@/lib/auth/roles";
 import { db } from "@/lib/db";
 import { getAcademyMetrics } from "@/lib/training/service";
 import { getAssessmentMetrics } from "@/lib/assessment/service";
@@ -298,9 +299,11 @@ export default async function HomePage() {
 
   // Administrative trainee — straight to the dedicated learner dashboard:
   // never the teacher RoleDashboard (no growth, no assignments, no
-  // teacher analytics — the trainee category is a pure learner).
+  // teacher analytics — the trainee category is a pure learner). The
+  // mapping lives in homeRouteForRole so the root route and the tests
+  // can never drift apart.
   if (user.role === "TRAINEE") {
-    redirect("/trainee");
+    redirect(homeRouteForRole(user.role));
   }
 
   // IT coordinator — the coordinator's own dashboard (previously this
